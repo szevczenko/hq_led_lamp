@@ -1,10 +1,8 @@
 # ESP-IDF and host-test build output — any build* name at the repo root,
-# plus the host-test scratch build dirs (kept out of the MR)
+# plus an in-tree build dir for every host-test project (the `**` also covers
+# nested projects such as tests/network_manager/concurrency/build/)
 /build*/
-/tests/mqtt_cfg/build/
-/tests/tb_application/build/
-/tests/app_state/build/
-/tests/wifi_provisioning_manager/build/
+/tests/**/build/
 
 # Generated CMake build artifacts (host-test and review builds)
 CMakeCache.txt
