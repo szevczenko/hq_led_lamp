@@ -31,10 +31,10 @@ boot -> safe-off -> filesystem -> configuration -> Wi-Fi
 ```
 
 The **platform fallback controller** (TASK-131/132,
-`CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK=y`) owns the provisioning
+`CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK=y`) owns the provisioning
 decision: it opens the portal at init when no saved station credential
 exists (fresh device), or after the saved credential exhausted the bounded
-`CONNECT_FAILED` budget (`CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS`,
+`CONNECT_FAILED` budget (`CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS`,
 default 2 in this product).  The supervisor (TASK-133) is a *consumer*: it
 polls the adapter's outcome events
 (`wifi_provisioning_manager_poll_event()`) and delivers STARTED/SUCCEEDED/
@@ -51,8 +51,8 @@ Device-side portal facts used by the procedure (platform defaults):
 | Portal HTTP listen URL  | `http://0.0.0.0:80` (reachable at `http://10.10.0.1`) |
 | Captive DNS listen URL  | `udp://0.0.0.0:53` (captures every DNS query and redirects to the portal) |
 | Portal API              | `POST /api/v1/wifi/credentials` (JSON `{"ssid":…,"password":…}`), `GET /api/v1/wifi/status`, `GET /api/v1/wifi/networks` |
-| Success grace interval  | `CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS`, default `2000` ms in this product's `sdkconfig.defaults` (0 retires immediately, max 60000; single grace source of truth since TASK-131 — the duplicate `CONFIG_KLC_PROVISIONING_GRACE_MS` was dropped) |
-| Fallback budget         | `CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS` = `2` consecutive `CONNECT_FAILED` events before the portal opens on a credentialed device (fresh devices open at init) |
+| Success grace interval  | `CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS`, default `2000` ms in this product's `defconfig/kitchen_led_controller.defconfig` (0 retires immediately, max 60000; single grace source of truth since TASK-131 — the duplicate `CONFIG_KLC_PROVISIONING_GRACE_MS` was dropped) |
+| Fallback budget         | `CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS` = `2` consecutive `CONNECT_FAILED` events before the portal opens on a credentialed device (fresh devices open at init) |
 | Provisioning wait window| none in the product — the controller keeps the portal up until success/stop (TASK-133 removed the supervisor's `PROVISIONING_WAIT_TIMEOUT_MS`) |
 | Network gate timeout    | `NETWORK_CONNECT_TIMEOUT_MS` = `30000` ms          |
 
@@ -198,9 +198,9 @@ to the smoke check via `--test-ssid` / `--test-password`.)
 ### 5. Confirm the grace retire and the TLS gate
 
 Watch the monitor session.  Once the device connects to the lab WLAN the
-portal stays up for `CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS`
-(default 2 s in `sdkconfig.defaults`), then the controller retires it and
-the supervisor delivers the success outcome:
+portal stays up for `CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS`
+(default 2 s in `defconfig/kitchen_led_controller.defconfig`), then the
+controller retires it and the supervisor delivers the success outcome:
 
 ```
 … klc: Provisioning succeeded; portal retired by the controller; NETWORK gate resumes
@@ -301,7 +301,7 @@ python3 tests/wifi_provisioning_manager/on_target_smoke_check.py \
 | `--port` | `/dev/ttyUSB1` | serial port for the flash/monitor loop |
 | `--monitor-duration` | `60` | bounded monitor window in seconds |
 | `--expect` | `provisioning` | `provisioning` (fresh: must enter the portal), `pass-through` (credentialed: must skip it), `any`, `stale-credential` (TASK-139: bounded NETWORK_FAILED fallback then portal, no restart storm), `stale-recovery` (stale-credential PLUS `SUCCESS -> NETWORK -> TLS` after re-provisioning) |
-| `--fallback-budget` | `2` | configured `CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS` budget the stale-credential assertion checks against |
+| `--fallback-budget` | `2` | configured `CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS` budget the stale-credential assertion checks against |
 | `--test-ssid` | `KLC-Smoke-128-Test` | test SSID whose substrings must not appear in the log (`$KLC_SMOKE_TEST_SSID`) |
 | `--test-password` | `KLC-Sm0ke-Pa55-128!` | test password whose substrings must not appear (`$KLC_SMOKE_TEST_PASSWORD`) |
 | `--stale-ssid` | `KLC-Stale-Net-139` | stale (wrong) SSID whose substrings must not appear (`$KLC_SMOKE_STALE_SSID`, TASK-139) |
@@ -382,7 +382,7 @@ adapter-start path.
 
 | Log line | Meaning |
 |----------|---------|
-| `… klc: Network lost; lamp forced off by adapter, ThingsBoard stays disconnected until reconnect` | The Wi-Fi manager reported one CONNECT_FAILED for the saved (wrong) credential — the platform fallback controller counts it against the `CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS` budget (the product's `[wifi] state WAIT_CONNECT -> STOP -> IDLE` debug lines bracket it) |
+| `… klc: Network lost; lamp forced off by adapter, ThingsBoard stays disconnected until reconnect` | The Wi-Fi manager reported one CONNECT_FAILED for the saved (wrong) credential — the platform fallback controller counts it against the `CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS` budget (the product's `[wifi] state WAIT_CONNECT -> STOP -> IDLE` debug lines bracket it) |
 | `[INFO]: [app_state] network --network-failed(network)--> safe-off (session N)` | The NETWORK gate timed out without a connection; the machine parks SAFE_OFF with a bounded retry scheduled (one episode per connect cycle) |
 | `[INFO]: [app_state] safe-off --retry-due(timer)--> network (session N+1)` | The bounded retry re-enters NETWORK; the gate re-drives the saved-credential connect (TASK-139 fix), which fires the next CONNECT_FAILED |
 | `[INFO]: [prov_mgr] controller transition 1 -> 3 (product event 1)` | The controller exhausted the budget and started the portal (fallback fired) |
@@ -473,7 +473,7 @@ below); the policy semantics behind them live in the platform controller
 
 | | |
 |---|---|
-| **Trigger** | Station connects, the success-grace interval (`CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS`, default 2 s in `sdkconfig.defaults`) elapses and the controller retires the portal; a client submitting twice inside the grace window races the teardown.  If the submitted connection fails **before** the grace expires, the controller cancels the timer and the portal stays open (grace-abort path → `PROVISIONING`).  An explicit adapter stop (OTA entry / FATAL) ends the controller lifecycle and cancels any pending grace timer. |
+| **Trigger** | Station connects, the success-grace interval (`CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS`, default 2 s in `defconfig/kitchen_led_controller.defconfig`) elapses and the controller retires the portal; a client submitting twice inside the grace window races the teardown.  If the submitted connection fails **before** the grace expires, the controller cancels the timer and the portal stays open (grace-abort path → `PROVISIONING`).  An explicit adapter stop (OTA entry / FATAL) ends the controller lifecycle and cancels any pending grace timer. |
 | **Log** | Success: `… klc: Provisioning succeeded; portal retired by the controller; NETWORK gate resumes`, then the NETWORK/TLS gate lines.  Grace-abort: no device log line (the portal simply stays up; the connect failure is only visible portal-side in `GET /api/v1/wifi/status`).  Explicit stop: `[INFO]: [prov_mgr] provisioning portal stopped (controller lifecycle ended)`. |
 | **End state** | Success: `NETWORK` → `TLS` — the credential is saved, so the retry/`DISCONNECTED` path reconnects through the network gate with the saved credential; the machine never re-enters provisioning.  Grace-abort (connect failed before grace expired): `PROVISIONING`, portal still up.  OTA/FATAL: the controller lifecycle is ended and no listener or grace timer is left. |
 | **Recovery** | None required on success.  Grace-abort: resubmit the correct credential through the still-open portal.  If the station drops during teardown, the network gate's bounded retry reconnects with the saved credential.  A client submitting twice inside the grace window gets a retry/idempotent response — the controller's retirement is a safe no-op on a stop-while-stopping. |
@@ -483,7 +483,7 @@ below); the policy semantics behind them live in the platform controller
 
 | | |
 |---|---|
-| **Trigger** | A credentialed device whose saved credential cannot connect (router replaced / password changed / AP out of range).  Each bounded-retry session contributes exactly **one** `CONNECT_FAILED` (the manager emits at most one per connect request); since TASK-139 the NETWORK gate re-drives the saved-credential connect on every credentialed (re-)entry, so once the count reaches `CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS` (default 2 in this product) the platform fallback controller opens the portal — the device must **not** park forever with no AP. |
+| **Trigger** | A credentialed device whose saved credential cannot connect (router replaced / password changed / AP out of range).  Each bounded-retry session contributes exactly **one** `CONNECT_FAILED` (the manager emits at most one per connect request); since TASK-139 the NETWORK gate re-drives the saved-credential connect on every credentialed (re-)entry, so once the count reaches `CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS` (default 2 in this product) the platform fallback controller opens the portal — the device must **not** park forever with no AP. |
 | **Log** | The [stale-credential bounded fallback signatures](#stale-credential-bounded-fallback-task-139): `… klc: Network lost; lamp forced off by adapter, …` (`CONNECT_FAILED #N`), `[app_state] network --network-failed--> safe-off` / `safe-off --retry-due--> network` (one episode per connect cycle), `[INFO]: [prov_mgr] controller transition 1 -> 3 (product event 1)` (budget exhausted), `[INFO]: [prov_mgr] provisioning AP up; portal reachable`, `… klc: Provisioning flow started by the controller; entering Wi-Fi provisioning`. |
 | **End state** | `PROVISIONING` (portal up) — entered **in the same session where the budget exhausted** (the NETWORK gate services the controller's STARTED in-loop since TASK-139): no extra park, no portal restart storm. |
 | **Recovery** | Submit the correct credential through the still-open portal (the controller retires it after the success grace and the machine proceeds to TLS), or use the [erase/re-provision escape hatch](#task-137-erasureprovision-escape-hatch) to drop the stale credential and re-provision from fresh. |
@@ -1101,7 +1101,7 @@ TASK-139 record below).
 Scope: the bug report's core case — a device with a saved credential that
 cannot connect (router replaced / password changed) must **not** park forever
 with no AP: the controller's bounded fallback budget (TASK-131) must open
-the provisioning AP after the configured `CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS`
+the provisioning AP after the configured `CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS`
 budget.  Observed on `/dev/ttyUSB1` (ESP32-WROOM-32D, MAC
 `c0:49:ef:e8:24:b8`), ESP-IDF v5.5.5.
 
@@ -1239,3 +1239,94 @@ above), backtrace-free and credential-free.  (If the lab WLAN cannot reach
 the ThingsBoard broker, the TLS line is legitimately replaced by `Verified
 TLS connect failed: …` — provisioning and NETWORK still succeeded; record
 the gate lines from that session.)
+
+---
+
+## Migration stage L3: on-target verification record — supervisor gates and portal fallback
+
+Scope: `docs/MIGRATION_PLAN.md` §5 L3 acceptance — with the product profile and
+the target platform pin `hq_platform@0726ba9`, the supervisor must still reach
+`ONLINE` through `NETWORK -> (PROVISIONING) -> TLS -> SYNC`, and the
+provisioning portal must still open after the configured fallback budget
+(`CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS=2`).  Observed on
+`/dev/ttyUSB1` (ESP32-WROOM-32D, MAC `c0:49:ef:e8:24:b8`), ESP-IDF v5.5.5,
+parent `hq_led_lamp` commit `4056640` + the L3 working tree, submodule
+`0726ba98255f27fa8146f57c6af58526cf85ea6e`.
+
+### Healthy credentialed boot reaches `ONLINE`
+
+Storage partition at its normal (credentialed) contents, application flashed
+from the L3 tree, target reset with `Ctrl-T Ctrl-R` while monitoring, log
+captured to `/tmp/l3_healthy.log` (1113 lines, `grep -c 'Backtrace:'` -> `0`):
+
+```text
+[INFO]: [hq_app_state] initialized (watchdog 60000 ms, retry initial 2000 ms / cap 30000 ms / 5 attempts)
+[INFO]: [hq_app_state] boot --start(bootstrap)--> filesystem (session 1)
+[INFO]: [hq_app_state] filesystem --fs-ok(filesystem)--> configuration (session 1)
+[INFO]: [hq_app_state] configuration --config-ok(configuration)--> network (session 1)
+[INFO]: [hq_app_state] network --network-connected(network)--> tls (session 1)
+I (3006) klc: Network connected; verified MQTT/TLS connect is now allowed (fail-off release is owned by mqtt_cfg_connect)
+[INFO]: mqtt_cfg: verified TLS connection established (mqtts://home-assistance.local:8883)
+I (3906) klc: Verified TLS connected with validated identity; ThingsBoard session initialization allowed
+[INFO]: [hq_app_state] tls --tls-connected(mqtt)--> sync (session 1)
+[INFO]: [hq_app_state] sync --sync-complete(integration)--> online (session 1)
+```
+
+The `SYNC` transition owner is the platform's integration-neutral name,
+`sync-complete(integration)` — the L3 owner rename is visible in the target
+log, and the product still names no ThingsBoard-specific owner anywhere.  The
+credentialed device passes the NETWORK gate straight to TLS and never enters
+provisioning, i.e. the pass-through branch is unchanged.
+
+### Portal still opens after the configured fallback budget
+
+`on_target_stale_check.py --port /dev/ttyUSB1 --monitor-duration 150` seeds the
+documented throwaway stale credential, writes the storage image, flashes and
+asserts the bounded fallback.  Exit status `0`:
+
+```text
+provisioning transitions: legal stale-credential-fallback sequence: NETWORK_FAILED -> ENTER
+PASS: log file /tmp/hq_led_lamp_esp.log — backtrace-free, legal
+stale-credential-fallback transition sequence, bounded stale-credential
+fallback with no restart storm, TASK-135 portal-reachability signature
+observed, no stale/test credential substring in 511 log lines.
+```
+
+Device-side evidence in the same capture (511 lines,
+`grep -c 'Backtrace:'` -> `0`):
+
+```text
+[INFO]: [hq_app_state] network --network-failed(network)--> safe-off (session 1)
+[INFO]: [hq_app_state] safe-off --retry-due(timer)--> network (session 2)
+[INFO]: [hq_app_state] network --provisioning-started(network)--> provisioning (session 2)
+[INFO]: [prov_mgr] provisioning AP up; portal reachable
+[INFO]: [prov_mgr] portal up; station not yet connected (waiting for a client to join and submit; one log line per 30 s)
+I (41559) klc: Provisioning flow started by the controller; entering Wi-Fi provisioning
+```
+
+So with `HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS=2` the device still exhausts
+the budget and opens the whole portal (radio AP plus bound HTTP/captive-DNS
+listeners) in the same session after `NETWORK_FAILED`, exactly as at the
+pre-migration pin.
+
+The original storage partition was read back before the test
+(`esptool read_flash 0x3A0000 0x60000`) and rewritten afterwards, so the
+device was left with its normal credentials; the healthy boot above is the
+post-restore verification.
+
+### Not run
+
+* The interactive portal join and a submission of a real lab credential — a
+  human with a second radio is required (the MANUAL STEP of the TASK-139
+  record).  The automated stale-credential run proves the portal **opens**;
+  it does not prove an end-user submission is accepted.
+* `on_target_smoke_check.py --expect pass-through` on the healthy log: the
+  checker's transition table rejects a `NETWORK` marker observed in its
+  `START` state (`TRANSITIONS["START"]["NETWORK"]` is `None`).  That is a
+  pre-existing gap in the shared tool, unrelated to L3 — the same table at
+  the pre-migration baseline `3250333` rejects the identical sequence, and
+  the marker string it matches predates the migration.  The healthy-boot
+  evidence above is therefore read directly from the device log; the checker
+  itself was left unchanged.
+* ESP32-S3 and ESP32-C6 runtime, and any other HIL check — no such boards are
+  attached.

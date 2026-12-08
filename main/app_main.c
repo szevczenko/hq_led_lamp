@@ -56,14 +56,15 @@
  *      cadence.
  *   7b. Wi-Fi provisioning (TASK-127) sits between the Wi-Fi gate and TLS.
  *      The platform fallback controller (TASK-131/132,
- *      CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK=y with a bounded
- *      CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS budget) owns the
+ *      CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK=y with a bounded
+ *      CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS budget, both from
+ *      defconfig/kitchen_led_controller.defconfig) owns the
  *      portal policy: it opens the provisioning portal (HTTP + captive DNS
  *      on the shared Mongoose process) on its own decision — a fresh device
  *      (no saved station credential) at init, or a credentialed device
  *      whose saved credentials exhausted the CONNECT_FAILED budget — keeps
  *      the temporary AP up for the bounded success-grace interval
- *      (CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS, the single grace
+ *      (CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS, the single grace
  *      source of truth since TASK-131; the duplicate KLC knob was dropped)
  *      and retires it on success.  The supervisor (TASK-133) is a pure
  *      consumer of the adapter's outcome events

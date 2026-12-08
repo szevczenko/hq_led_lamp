@@ -76,8 +76,8 @@ DEFAULT_TEST_PASSWORD = "KLC-Sm0ke-Pa55-128!"
 DEFAULT_STALE_SSID = "KLC-Stale-Net-139"
 DEFAULT_STALE_PASSWORD = "KLC-Stale-Pass-139!"
 
-# Product fallback budget (sdkconfig.defaults):
-# CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS=2 — the maximum number of
+# Product fallback budget (defconfig/kitchen_led_controller.defconfig):
+# CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS=2 — the maximum number of
 # NETWORK_FAILED episodes (one CONNECT_FAILED each) the device may go through
 # before the portal must open.  Overridable with --fallback-budget to mirror
 # a different build.
@@ -107,7 +107,7 @@ MARKER_TABLE = (
     # credential did not connect within the gate window.  On a stale
     # credential each episode corresponds to one CONNECT_FAILED the platform
     # fallback controller counts against its budget — at most
-    # CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS episodes happen before
+    # CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS episodes happen before
     # the portal opens (one per bounded-retry NETWORK session).
     ("NETWORK_FAILED", "network --network-failed(network)--> safe-off"),
     # Provisioning entry (NETWORK --PROVISIONING_STARTED--> PROVISIONING):
@@ -336,7 +336,7 @@ def parse_args(argv):
         "--fallback-budget",
         type=int,
         default=DEFAULT_FALLBACK_BUDGET,
-        help="Configured CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS "
+        help="Configured CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS "
              "budget (consecutive NETWORK_FAILED episodes a stale-credential "
              "device may go through before the portal must open).",
     )
@@ -561,7 +561,7 @@ def main(argv=None):
                 failures.append(
                     "bounded fallback: observed %d NETWORK_FAILED episode(s) "
                     "before PROVISIONING_STARTED; expected 1..%d (the "
-                    "configured CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS)"
+                    "configured CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS)"
                     % (nf_before, args.fallback_budget)
                 )
         if sequence.count("ENTER") != 1:

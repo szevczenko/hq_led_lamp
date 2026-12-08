@@ -100,7 +100,7 @@ silent reformat.
 
 - `include/lamp_fs.h` — normative public API and contract documentation.
 - `lamp_fs.c` — implementation.
-- `CMakeLists.txt` — ESP-IDF component registration (`REQUIRES osal`).
+- `CMakeLists.txt` — ESP-IDF component registration (`REQUIRES hq_storage`).
 
 ## Host tests
 

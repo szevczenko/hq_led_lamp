@@ -6,7 +6,7 @@ Automated on-target stale-credential fallback check (TASK-139).
 The core bug report scenario: a device with a saved credential that cannot
 connect (router replaced / password changed) must NOT park forever with no
 AP — the platform fallback controller's bounded budget
-(CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS, 2 in this product) must
+(CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS, 2 in this product) must
 open the provisioning portal after that many CONNECT_FAILED episodes.
 
 This script is the automated verification step for that scenario, run on
@@ -218,7 +218,7 @@ def parse_args(argv):
         "--fallback-budget",
         type=int,
         default=smoke.DEFAULT_FALLBACK_BUDGET,
-        help="Configured CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS "
+        help="Configured CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS "
              "budget the smoke check asserts against (consecutive "
              "NETWORK_FAILED episodes before the portal must open).",
     )

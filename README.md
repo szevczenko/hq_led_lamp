@@ -46,7 +46,7 @@ opens the portal on either of **two entry paths**:
    entry.
 2. **Exhausted-credential fallback** — a saved credential that fails to
    connect counts against a bounded `CONNECT_FAILED` budget
-   (`CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS`, default 2 in this
+   (`CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS`, default 2 in this
    product); when the budget is spent the controller opens the portal
    instead of leaving the device parked without an AP.
 
@@ -60,7 +60,7 @@ SSID this build advertises.  The demo identity `Bimbrownik:<MAC>` /
 **not** wired into this product; it appears only once a product AP identity
 override is configured at build time.
 After a submitted credential connects, the controller keeps the portal up for
-the configured success grace (`CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS`,
+the configured success grace (`CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS`,
 default 2 s), then retires it cleanly — only the portal listeners close;
 MQTT/TLS are untouched — and the boot chain continues to the TLS gate with the
 now saved credential.  If the submitted connection fails before the grace
