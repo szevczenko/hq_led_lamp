@@ -39,11 +39,11 @@ cmake_minimum_required(VERSION 3.16)
 project(hq_led_lamp_wifi_provisioning_manager_tests LANGUAGES C)
 
 set(WIFI_PROVISIONING_MANAGER_DIR ${CMAKE_CURRENT_LIST_DIR}/../../components/wifi_provisioning_manager)
-set(WIFI_PROVISIONING_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/wifi_provisioning)
-set(MONGOOSE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/mongoose)
-set(OSAL_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/osal/include)
-set(OSAL_IMPL_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/osal/posix)
-set(WIFI_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/wifi)
+set(WIFI_PROVISIONING_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_wifi_provisioning)
+set(MONGOOSE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_mongoose)
+set(OSAL_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/core/hq_osal/include)
+set(OSAL_IMPL_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/core/hq_osal/posix)
+set(WIFI_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_wifi)
 set(UNITY_DIR ${CMAKE_CURRENT_LIST_DIR}/../lamp_control/unity)
 
 find_package(Threads REQUIRED)
@@ -72,11 +72,13 @@ target_include_directories(wifi_provisioning_manager_tests PRIVATE
     ${UNITY_DIR}
 )
 
-# Test/host-build-only adapter surface (runtime listener-URL overrides).
+# Test/host-build-only adapter surface (runtime listener-URL overrides).  The
+# profile selection (CONFIG_HQ_PLATFORM_POSIX, CONFIG_HQ_WIFI_PROVISIONING and
+# its fallback controller) lives in config/hq_config.h, which mirrors
+# defconfig/kitchen_led_controller.defconfig.
 target_compile_definitions(wifi_provisioning_manager_tests PRIVATE
     WIFI_PROVISIONING_MANAGER_TEST_OBSERVABILITY=1
     WIFI_PROVISIONING_TEST_OBSERVABILITY=1
-    CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK=1
 )
 
 # Match the platform project's strict host-test flags where Unity tolerates

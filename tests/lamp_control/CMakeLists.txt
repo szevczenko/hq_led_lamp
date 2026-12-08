@@ -16,7 +16,7 @@ cmake_minimum_required(VERSION 3.16)
 project(hq_led_lamp_lamp_control_tests LANGUAGES C)
 
 set(LAMP_CONTROL_DIR ${CMAKE_CURRENT_LIST_DIR}/../../components/lamp_control)
-set(HAL_INCLUDE_DIR  ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hal/include)
+set(HAL_INCLUDE_DIR  ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hal/hq_hal/include)
 
 find_package(Threads REQUIRED)
 

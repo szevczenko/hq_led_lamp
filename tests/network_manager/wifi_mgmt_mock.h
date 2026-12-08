@@ -92,8 +92,8 @@ wifi_mgmt_event_cb_t wifi_mgmt_mock_get_subscribed_cb(wifi_mgmt_event_t event);
 /**
  * @brief user_data the first current subscriber of @p event registered with.
  *
- * Lets a test capture the per-start generation token of one adapter session
- * and re-inject it after a stop/restart cycle (the stale-token race).
+ * Lets a test capture the subscription state one adapter session registered
+ * with and re-inject it after a stop/restart cycle (the stale-snapshot race).
  */
 void *wifi_mgmt_mock_get_subscribed_user_data(wifi_mgmt_event_t event);
 
@@ -102,8 +102,7 @@ void *wifi_mgmt_mock_get_subscribed_user_data(wifi_mgmt_event_t event);
  *        user_data instead of the one recorded at subscription time.
  *
  * This models the platform dispatching a stale snapshot: the callback
- * pointer is current, but the user_data (generation token) belongs to an
- * older session.
+ * pointer is current, but the user_data belongs to an older session.
  *
  * @return 1 if a subscriber received the event, 0 if none is registered.
  */

@@ -221,7 +221,7 @@ static void drive_online(void)
     TEST_ASSERT_EQUAL(APP_STATE_SYNC, app_state_current());
 
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_EQUAL(APP_STATE_ONLINE, app_state_current());
     TEST_ASSERT_EQUAL(5u, lamp_mock_force_inactive_calls());
 }
@@ -332,13 +332,13 @@ static void test_happy_path_reaches_online_only_after_all_gates(void)
 
     /* Only SYNC_COMPLETE flips the bit. */
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_TRUE(app_state_is_online());
 
     /* The fail-off invariant: one force per non-online entry, none for
      * the online entry. */
     TEST_ASSERT_EQUAL(5u, lamp_mock_force_inactive_calls());
-    TEST_ASSERT_EQUAL(APP_OWNER_THINGSBOARD, app_state_last_owner());
+    TEST_ASSERT_EQUAL(APP_OWNER_INTEGRATION, app_state_last_owner());
 }
 
 static void test_every_non_online_state_forbids_output(void)
@@ -361,7 +361,7 @@ static void test_every_non_online_state_forbids_output(void)
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_FALSE(app_state_is_online());
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_TRUE(app_state_is_online());
 
     /* OTA and FATAL forbid output; a failed OTA returns online. */
@@ -481,7 +481,7 @@ static void test_sync_failure_transition_retries_sync(void)
     TEST_ASSERT_EQUAL(APP_STATE_OK,
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_FAILED, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_FAILED, APP_OWNER_INTEGRATION));
 
     TEST_ASSERT_EQUAL(APP_STATE_SAFE_OFF, app_state_current());
     TEST_ASSERT_FALSE(app_state_is_online());
@@ -506,7 +506,7 @@ static void test_sync_timeout_fault_injection(void)
     TEST_ASSERT_EQUAL(APP_STATE_OK,
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_FAILED, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_FAILED, APP_OWNER_INTEGRATION));
 
     TEST_ASSERT_EQUAL(APP_STATE_SAFE_OFF, app_state_current());
     TEST_ASSERT_FALSE(app_state_is_online());
@@ -526,7 +526,7 @@ static void test_invalid_state_from_sync_retries_sync(void)
     TEST_ASSERT_EQUAL(APP_STATE_OK,
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_INVALID_STATE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_INVALID_STATE, APP_OWNER_INTEGRATION));
 
     TEST_ASSERT_EQUAL(APP_STATE_SAFE_OFF, app_state_current());
     TEST_ASSERT_FALSE(app_state_is_online());
@@ -575,7 +575,7 @@ static void test_invalid_state_while_online_fails_off(void)
 {
     drive_online();
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_INVALID_STATE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_INVALID_STATE, APP_OWNER_INTEGRATION));
 
     TEST_ASSERT_EQUAL(APP_STATE_SAFE_OFF, app_state_current());
     TEST_ASSERT_FALSE(app_state_is_online());
@@ -669,7 +669,7 @@ static void test_provisioning_legal_entry_and_exit(void)
     TEST_ASSERT_EQUAL(APP_STATE_OK,
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_TRUE(app_state_is_online());
     TEST_ASSERT_EQUAL(session_network, app_state_session());
 }
@@ -790,7 +790,7 @@ static void test_supervisor_sequence_exhausted_budget_device_starts_provisioning
     TEST_ASSERT_EQUAL(APP_STATE_OK,
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_TRUE(app_state_is_online());
     TEST_ASSERT_EQUAL(1, obs_count_where_event(APP_EVENT_PROVISIONING_STARTED));
 }
@@ -820,7 +820,7 @@ static void test_supervisor_sequence_credentialed_device_connects_directly(void)
     TEST_ASSERT_EQUAL(APP_STATE_OK,
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_TRUE(app_state_is_online());
 
     /* Zero behavior change: PROVISIONING was never entered and no
@@ -926,7 +926,7 @@ static void test_provisioning_started_illegal_from_every_other_state(void)
 
     /* ONLINE. */
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_EQUAL(APP_STATE_ERR_ILLEGAL,
         app_state_deliver(APP_EVENT_PROVISIONING_STARTED, APP_OWNER_NETWORK));
     TEST_ASSERT_EQUAL(APP_STATE_ONLINE, app_state_current());
@@ -1045,7 +1045,7 @@ static void test_provisioning_retry_exhaustion_parks_in_safe_off(void)
     TEST_ASSERT_EQUAL(APP_STATE_OK,
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_TRUE(app_state_is_online());
     TEST_ASSERT_EQUAL(0u, app_state_retry_attempts_used());
     TEST_ASSERT_FALSE(app_state_retry_exhausted());
@@ -1162,7 +1162,7 @@ static void test_reconnect_loop_reaches_online_and_resets_budget(void)
         TEST_ASSERT_EQUAL(APP_STATE_OK,
             app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
         TEST_ASSERT_EQUAL(APP_STATE_OK,
-            app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+            app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
         TEST_ASSERT_EQUAL(APP_STATE_ONLINE, app_state_current());
         TEST_ASSERT_TRUE(app_state_is_online());
 
@@ -1259,7 +1259,7 @@ static void test_retry_backoff_exponential_bounded_and_parks(void)
     TEST_ASSERT_EQUAL(APP_STATE_OK,
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_TRUE(app_state_is_online());
     TEST_ASSERT_EQUAL(0u, app_state_retry_attempts_used());
     TEST_ASSERT_FALSE(app_state_retry_exhausted());
@@ -1485,7 +1485,7 @@ static void test_watchdog_recovery_after_reset(void)
     TEST_ASSERT_EQUAL(APP_STATE_OK,
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_TRUE(app_state_is_online());
 
     /* The recovered machine feeds normally: no second expiry. */
@@ -1564,7 +1564,7 @@ static void test_ota_entry_and_exit_to_boot_then_online(void)
     TEST_ASSERT_EQUAL(APP_STATE_OK,
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_TRUE(app_state_is_online());
     TEST_ASSERT_EQUAL(session_after_ota + 1u, app_state_session());
 }
@@ -1624,7 +1624,7 @@ static void test_session_bumps_on_episode_boundaries_only(void)
     TEST_ASSERT_EQUAL(APP_STATE_OK,
         app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT));
     TEST_ASSERT_EQUAL(APP_STATE_OK,
-        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_THINGSBOARD));
+        app_state_deliver(APP_EVENT_SYNC_COMPLETE, APP_OWNER_INTEGRATION));
     TEST_ASSERT_EQUAL(1u, app_state_session());
 
     /* A failure (no bump while parking), then the RETRY bumps. */

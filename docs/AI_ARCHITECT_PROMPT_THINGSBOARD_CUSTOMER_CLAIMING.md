@@ -20,7 +20,7 @@ provisioning urządzenia.
 - Produkcyjny flow lampy nie uruchamia obecnie procesu przekazania urządzenia
   klientowi.
 - Platformowe `tb_claim_device()` znajduje się w
-  `platform/hq_platform/src/thingsboard/tb_claim.c` i publikuje żądanie
+  `platform/hq_platform/src/integrations/hq_thingsboard/tb_claim.c` i publikuje żądanie
   device-side na `v1/devices/me/claim`. Sprawdź dokładnie jego kontrakt,
   callbacki i ograniczenia; nie zakładaj, że samo potwierdzenie publikacji
   oznacza przeniesienie urządzenia do Customer.

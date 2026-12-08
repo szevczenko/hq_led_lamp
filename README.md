@@ -75,7 +75,7 @@ erase; TASK-137 in `tests/wifi_provisioning_manager/README.md`).
 
 The policy semantics behind these entry paths, the fallback budget and the
 success-grace retirement are defined by the platform controller — see
-`platform/hq_platform/src/wifi_provisioning/wifi_provisioning_controller.h`
+`platform/hq_platform/src/connectivity/hq_wifi_provisioning/wifi_provisioning_controller.h`
 and `platform/hq_platform/examples/esp/wifi_provisioning_demo/README.md`;
 this README only records how the product wires them (entry paths, budget and
 grace defaults, escape hatch).

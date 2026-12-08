@@ -142,7 +142,7 @@ Key locations: `DeviceProvisionServiceImpl`, `ClaimDevicesServiceImpl`, `Custome
 
 ### Changes
 
-- **[PLATFORM]** `src/thingsboard/tb_attributes.c/.h`: new function
+- **[PLATFORM]** `platform/hq_platform/src/integrations/hq_thingsboard/tb_attributes.c/.h`: new function
   `tb_attributes_request(client, client_keys, n_client, shared_keys, n_shared, cb, user_data, timeout_ms)`
   (one `v1/devices/me/attributes/request/{id}` request with `clientKeys` and `sharedKeys`; response
   `{"client":{..},"shared":{..}}`). The existing `request_client`/`request_shared` stay as wrappers.
@@ -300,7 +300,7 @@ Short press ignored; bounce ignored; a hold triggers exactly once; order
   `tb_firmware_update_confirm_health()` (**[PLATFORM]**, exists, currently unused).
   A new image that does not reach synchronization rolls back to the previous one after reset
   (application watchdog → FATAL → reset).
-- **[PLATFORM]** `src/thingsboard/tb_firmware_update.c`: in `fw_report_state()` also publish
+- **[PLATFORM]** `platform/hq_platform/src/integrations/hq_thingsboard/tb_firmware_update.c`: in `fw_report_state()` also publish
   `current_fw_title`/`current_fw_version` (ThingsBoard standard); `fw_title`/`fw_version` stay for compatibility.
   Test in `tests/thingsboard/tb_tests_provision_claim_fwu.c`.
 - `tests/ota/on_target_ota_check.py`: new scenario `--expect rollback` (an image that does not confirm itself

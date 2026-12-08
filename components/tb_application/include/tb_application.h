@@ -203,8 +203,8 @@ extern "C" {
 #endif
 
 /* Forward declaration of the platform opaque ThingsBoard client handle
- * (see platform/hq_platform/src/thingsboard/include/tb_client.h).  No
- * platform header is exposed through this product-owned API. */
+ * (see platform/hq_platform/src/integrations/hq_thingsboard/include/tb_client.h).
+ * No platform header is exposed through this product-owned API. */
 typedef struct tb_client tb_client_t;
 
 /* --------------------------------------------------------------------- */

@@ -12,9 +12,9 @@ cmake_minimum_required(VERSION 3.16)
 project(hq_led_lamp_ota_manager_tests LANGUAGES C)
 
 set(OTA_DIR          ${CMAKE_CURRENT_LIST_DIR}/../../components/ota_manager)
-set(TB_DIR           ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/thingsboard)
-set(TB_INCLUDE_DIR   ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/thingsboard/include)
-set(OSAL_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/osal)
+set(TB_DIR           ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/integrations/hq_thingsboard)
+set(TB_INCLUDE_DIR   ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/integrations/hq_thingsboard/include)
+set(OSAL_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/core/hq_osal)
 set(UNITY_DIR        ${CMAKE_CURRENT_LIST_DIR}/../lamp_control/unity)
 
 add_executable(ota_manager_tests

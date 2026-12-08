@@ -424,7 +424,8 @@ serial storage-partition erase for a device that cannot reach the API),
 followed by a restart — the controller's fresh-device fallback then reopens
 the portal.  Rows 2 and 5 were observed on target (TASK-138/139 records
 below); the policy semantics behind them live in the platform controller
-(`platform/hq_platform/src/wifi_provisioning/wifi_provisioning_controller.h`).
+(`platform/hq_platform/src/connectivity/hq_wifi_provisioning/`
+`wifi_provisioning_controller.h`).
 
 ### 1. Portal bind failure (per distinct TASK-134 start status)
 
@@ -518,7 +519,8 @@ below); the policy semantics behind them live in the platform controller
 ### Platform submission path (source trace)
 
 The portal credential route is
-`platform/hq_platform/src/wifi_provisioning/wifi_http_provisioning.c`:
+`platform/hq_platform/src/connectivity/hq_wifi_provisioning/`
+`wifi_http_provisioning.c`:
 `POST /api/v1/wifi/credentials` is handled by
 `prov_handle_credentials_request()`, which validates the JSON body and then
 **unconditionally** overwrites the station config and requests an
@@ -531,12 +533,13 @@ wifi_mgmt_connect()
 ```
 
 The Wi-Fi manager's worker task
-(`platform/hq_platform/src/wifi/wifi_managment.c`) consumes the connect
+(`platform/hq_platform/src/connectivity/hq_wifi/wifi_managment.c`) consumes the
+connect
 request: `_state_connect()` hands the new `sta_cfg` to the radio
 (`wifi_hal_set_sta_config()`) and calls `wifi_hal_connect()`; on the
 station's GOT_IP event, `_state_wait_connect()` calls
 `_save_current_sta_config()`, which persists through
-`platform/hq_platform/src/wifi/wifi_config.c`:
+`platform/hq_platform/src/connectivity/hq_wifi/wifi_config.c`:
 
 ```
 wifi_config_add_credential( &config_list, ssid, pass )
@@ -662,8 +665,8 @@ from a fresh one.
 ### Erase path A — platform API where reachable
 
 `wifi_mgmt_erase_credentials()` (declared in
-`platform/hq_platform/src/wifi/wifi_managment.h`, implemented in
-`wifi_managment.c`; platform tests cover it in
+`platform/hq_platform/src/connectivity/hq_wifi/wifi_managment.h`, implemented
+in `wifi_managment.c`; platform tests cover it in
 `platform/hq_platform/tests/wifi/wifi_mgmt_test.c`):
 
 - removes `wifi_ap.json` from the mounted storage **and** clears the

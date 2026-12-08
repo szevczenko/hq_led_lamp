@@ -24,7 +24,7 @@
  * The remaining OSAL primitives the Wi-Fi manager uses (mutex, binary
  * semaphore, task) are provided by the REAL platform POSIX back-ends
  * (osal_mutex_impl.c, osal_bin_sem_impl.c, osal_task_impl.c, compiled
- * from platform/hq_platform/src/osal/posix): the worker task, its
+ * from platform/hq_platform/src/core/hq_osal/posix): the worker task, its
  * semaphores and its delays behave exactly like on target.
  *
  * This file is a test double only: it is compiled solely into the

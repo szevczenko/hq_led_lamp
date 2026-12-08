@@ -7,8 +7,8 @@
  * the production components/app_config code against the REAL POSIX OSAL
  * filesystem backend:
  *
- *   - platform/hq_platform/src/osal/posix/osal_file_impl.c
- *   - platform/hq_platform/src/osal/posix/osal_mount_impl.c
+ *   - platform/hq_platform/src/core/hq_osal/posix/osal_file_impl.c
+ *   - platform/hq_platform/src/core/hq_osal/posix/osal_mount_impl.c
  *   - vendored littlefs (lfs.c / lfs_util.c / bd/lfs_filebd.c)
  *
  * backed by a temporary per-test-process block-device image file, mounted

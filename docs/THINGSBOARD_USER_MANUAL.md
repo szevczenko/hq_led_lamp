@@ -913,7 +913,7 @@ before the claim. The only remaining unpinned item is the PE-specific verificati
 
 ### 13.7 Device-side `tb_claim_device()` is not used in the product flow
 
-`platform/hq_platform/src/thingsboard/tb_claim.c` provides `tb_claim_device()`, which publishes `{"secretKey": "...", "durationMs": ...}` to `v1/devices/me/claim` and returns only the result of the **MQTT publish**. It has no callback confirming that the device was transferred to the Customer — publish success is not claim success. The lamp's product flow (`main/`) does **not** invoke claiming, so `tb_claim_device()` is unused in the product.
+`platform/hq_platform/src/integrations/hq_thingsboard/tb_claim.c` provides `tb_claim_device()`, which publishes `{"secretKey": "...", "durationMs": ...}` to `v1/devices/me/claim` and returns only the result of the **MQTT publish**. It has no callback confirming that the device was transferred to the Customer — publish success is not claim success. The lamp's product flow (`main/`) does **not** invoke claiming, so `tb_claim_device()` is unused in the product.
 
 If the product conditions change (for example the lamp gains a local UI/QR capable of safely displaying a one-time secret, or device-initiated claiming becomes a requirement), the device-side helper would need to be reinterpreted (contract: publish-only, no claim confirmation) and the change would extend into `hq_platform` as a separate repository, together with the `git.repositories` configuration of the automation.
 

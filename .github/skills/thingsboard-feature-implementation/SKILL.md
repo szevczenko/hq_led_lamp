@@ -18,9 +18,9 @@ Use this skill when the task is to add or change a ThingsBoard device-client or 
 
 ## Repository Focus
 
-- Core modules are under `src/thingsboard/`.
-- Primary tests and mocks are under `tests/thingsboard/`.
-- Current examples include ThingsBoard demos under `examples/common/`.
+- Core modules are under `platform/hq_platform/src/integrations/hq_thingsboard/`.
+- Primary tests and mocks are under `platform/hq_platform/tests/thingsboard/`.
+- ThingsBoard demos are under `platform/hq_platform/examples/common/`.
 - OTA changes should preserve the OSAL boundary and keep `osal_ota_*` responsible for write/apply behavior.
 
 For the repository map, load [module map](./references/module-map.md).

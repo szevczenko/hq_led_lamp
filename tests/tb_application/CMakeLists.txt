@@ -59,12 +59,14 @@ cmake_minimum_required(VERSION 3.16)
 project(hq_led_lamp_tb_application_tests LANGUAGES C)
 
 set(TB_APP_DIR        ${CMAKE_CURRENT_LIST_DIR}/../../components/tb_application)
-set(TB_SRC_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/thingsboard)
+set(TB_SRC_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/integrations/hq_thingsboard)
 set(TB_TEST_MOCK_DIR   ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/tests/thingsboard)
 set(LAMP_CONTROL_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../components/lamp_control/include)
-set(HAL_INCLUDE_DIR    ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hal/include)
-set(MONGOOSE_DIR       ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/mongoose)
-set(OSAL_DIR           ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/osal)
+set(HAL_INCLUDE_DIR    ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hal/hq_hal/include)
+set(MQTT_DIR           ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_mqtt)
+set(MQTT_INCLUDE_DIR   ${MQTT_DIR}/include)
+set(MONGOOSE_DIR       ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_mongoose)
+set(OSAL_DIR           ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/core/hq_osal)
 set(OSAL_INCLUDE_DIR   ${OSAL_DIR}/include)
 set(OSAL_IMPL_DIR       ${OSAL_DIR}/posix)
 set(OSAL_COMMON_DIR     ${OSAL_DIR}/common)
@@ -121,6 +123,7 @@ target_include_directories(tb_application_tests PRIVATE
     ${TB_TEST_MOCK_DIR}
     ${LAMP_CONTROL_INCLUDE_DIR}
     ${HAL_INCLUDE_DIR}
+    ${MQTT_INCLUDE_DIR}
     ${MONGOOSE_DIR}
     ${OSAL_INCLUDE_DIR}
     ${OSAL_IMPL_DIR}

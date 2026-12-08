@@ -46,6 +46,7 @@
 #include "lamp_control.h"
 #include "lamp_control_mock.h"
 #include "hq_net.h"
+#include "hq_net_wifi.h"
 #include "network_manager.h"
 #include "osal_error.h"
 #include "osal_test_support.h"
@@ -226,17 +227,17 @@ static void test_rssi_reported_only_when_connected(void)
     uint8_t quality = 0u;
 
     TEST_ASSERT_NOT_EQUAL(NETWORK_OK, network_manager_get_rssi(&dbm));
-    TEST_ASSERT_FALSE(hq_net_get_link_quality(&quality, &quality_rssi));
+    TEST_ASSERT_FALSE(hq_net_wifi_get_link_quality(&quality, &quality_rssi));
     TEST_ASSERT_EQUAL_INT(NETWORK_OK, network_manager_start(&cb));
     wifi_mgmt_mock_set_connected(false);
     TEST_ASSERT_NOT_EQUAL(NETWORK_OK, network_manager_get_rssi(&dbm));
     wifi_mgmt_mock_set_connected(true);
     TEST_ASSERT_EQUAL_INT(NETWORK_OK, network_manager_get_rssi(&dbm));
     TEST_ASSERT_EQUAL_INT(-55, dbm);
-    TEST_ASSERT_TRUE(hq_net_get_link_quality(&quality, &quality_rssi));
+    TEST_ASSERT_TRUE(hq_net_wifi_get_link_quality(&quality, &quality_rssi));
     TEST_ASSERT_EQUAL_UINT8(90u, quality);
     TEST_ASSERT_EQUAL_INT(-55, quality_rssi);
-    TEST_ASSERT_FALSE(hq_net_get_link_quality(NULL, &quality_rssi));
+    TEST_ASSERT_FALSE(hq_net_wifi_get_link_quality(NULL, &quality_rssi));
     TEST_ASSERT_NOT_EQUAL(NETWORK_OK, network_manager_get_rssi(NULL));
 }
 
@@ -581,7 +582,10 @@ static void test_late_event_after_stop_is_dropped(void)
      * event invokes the captured handler after stop() returned. */
     wifi_mgmt_event_cb_t late_cb =
         wifi_mgmt_mock_get_subscribed_cb(WIFI_MGMT_EVENT_CONNECTED);
+    void *late_user_data =
+        wifi_mgmt_mock_get_subscribed_user_data(WIFI_MGMT_EVENT_CONNECTED);
     TEST_ASSERT_NOT_NULL(late_cb);
+    TEST_ASSERT_NOT_NULL(late_user_data);
 
     network_manager_stop();
     TEST_ASSERT_FALSE(network_manager_is_connected());
@@ -591,78 +595,67 @@ static void test_late_event_after_stop_is_dropped(void)
     TEST_ASSERT_EQUAL_INT(0,
                           wifi_mgmt_mock_emit(WIFI_MGMT_EVENT_DISCONNECTED));
 
-    /* ...and a late delivery through the snapshot is re-validated and
-     * dropped by the adapter: no application callback runs again. */
+    /* ...and a late delivery through the snapshot is rejected by hq_net's
+     * disarm-on-stop filter: no application callback runs again. */
     unsigned connected_before    = s_app.connected_calls;
     unsigned disconnected_before = s_app.disconnected_calls;
 
-    late_cb(WIFI_MGMT_EVENT_CONNECTED, NULL);
+    late_cb(WIFI_MGMT_EVENT_CONNECTED, late_user_data);
     TEST_ASSERT_EQUAL_UINT(connected_before, s_app.connected_calls);
 
     /* A stale event is rejected by hq_net before any application callback
      * or policy hook runs. */
     unsigned fail_off_before = lamp_mock_force_inactive_calls();
-    late_cb(WIFI_MGMT_EVENT_DISCONNECTED, NULL);
+    late_cb(WIFI_MGMT_EVENT_DISCONNECTED, late_user_data);
     TEST_ASSERT_EQUAL_UINT(fail_off_before, lamp_mock_force_inactive_calls());
     TEST_ASSERT_EQUAL_UINT(disconnected_before, s_app.disconnected_calls);
 }
 
-/* Stale-token regression (review finding 1): the platform manager snapshots
- * its subscriber list and can deliver an event AFTER stop() completed and a
- * fresh start() registered new callbacks/context.  A late event from the
- * OLD session carries the OLD per-start generation token and must never be
- * delivered to the NEW session's callbacks/context. */
-static void test_stale_token_from_previous_session_is_dropped(void)
+/* Session-isolation regression (review finding 1): the platform manager
+ * snapshots its subscriber list and can deliver an event AFTER stop()
+ * completed.  hq_net disarms the callbacks on stop(), so a delivery through a
+ * snapshot captured before the stop reaches neither the application callbacks
+ * nor the lamp policy hook, and a fresh session then works only through its
+ * own subscription. */
+static void test_late_snapshot_from_previous_session_is_dropped(void)
 {
     static int first_ctx;
     static int second_ctx;
     network_callbacks_t cb = make_callbacks(&first_ctx);
 
-    /* Session 1: capture its per-start generation token. */
+    /* Session 1: capture the dispatch snapshot the manager may still hold. */
     TEST_ASSERT_EQUAL_INT(NETWORK_OK, network_manager_start(&cb));
-    void *old_token =
+    wifi_mgmt_event_cb_t old_cb =
+        wifi_mgmt_mock_get_subscribed_cb(WIFI_MGMT_EVENT_CONNECTED);
+    void *old_user_data =
         wifi_mgmt_mock_get_subscribed_user_data(WIFI_MGMT_EVENT_CONNECTED);
-    TEST_ASSERT_NOT_NULL(old_token);
+    TEST_ASSERT_NOT_NULL(old_cb);
+    TEST_ASSERT_NOT_NULL(old_user_data);
     network_manager_stop();
 
-    /* Session 2: a different context, a fresh (never reused) token. */
-    cb = make_callbacks(&second_ctx);
-    TEST_ASSERT_EQUAL_INT(NETWORK_OK, network_manager_start(&cb));
-    void *new_token =
-        wifi_mgmt_mock_get_subscribed_user_data(WIFI_MGMT_EVENT_CONNECTED);
-    TEST_ASSERT_NOT_NULL(new_token);
-    TEST_ASSERT_TRUE(old_token != new_token);
-
-    /* The new session works normally with its own token. */
-    TEST_ASSERT_EQUAL_INT(1, wifi_mgmt_mock_emit(WIFI_MGMT_EVENT_CONNECTED));
-    TEST_ASSERT_EQUAL_UINT(1U, s_app.connected_calls);
-    TEST_ASSERT_EQUAL_PTR(&second_ctx, s_app.last_context);
-
-    /* A late event from the manager's pre-restart dispatch snapshot: the
-     * handler is current, but the token belongs to the OLD session.  It
-     * must NOT reach the new context's callbacks. */
+    /* The pre-restart snapshot is inert: no callback, no fail-off.  Deliver
+     * through the mock's stale-snapshot path so the delivery really reaches
+     * the captured callback with the old subscription user data. */
     unsigned connected_before    = s_app.connected_calls;
     unsigned disconnected_before = s_app.disconnected_calls;
     unsigned fail_off_before     = lamp_mock_force_inactive_calls();
 
+    old_cb(WIFI_MGMT_EVENT_CONNECTED, old_user_data);
+    old_cb(WIFI_MGMT_EVENT_DISCONNECTED, old_user_data);
     TEST_ASSERT_EQUAL_INT(
-        1, wifi_mgmt_mock_emit_with_user_data(WIFI_MGMT_EVENT_CONNECTED,
-                                              old_token));
+        0, wifi_mgmt_mock_emit_with_user_data(WIFI_MGMT_EVENT_CONNECTED,
+                                              old_user_data));
     TEST_ASSERT_EQUAL_UINT(connected_before, s_app.connected_calls);
-
-    /* A late DISCONNECT with the old token is rejected before application
-     * policy or callback delivery. */
-    TEST_ASSERT_EQUAL_INT(
-        1, wifi_mgmt_mock_emit_with_user_data(WIFI_MGMT_EVENT_DISCONNECTED,
-                                              old_token));
     TEST_ASSERT_EQUAL_UINT(disconnected_before, s_app.disconnected_calls);
     TEST_ASSERT_EQUAL_UINT(fail_off_before, lamp_mock_force_inactive_calls());
 
-    /* Positive control: the new session's token is still delivered. */
-    TEST_ASSERT_EQUAL_INT(
-        1, wifi_mgmt_mock_emit_with_user_data(WIFI_MGMT_EVENT_CONNECTED,
-                                              new_token));
+    /* Session 2: a different context, reached only through its own
+     * subscription. */
+    cb = make_callbacks(&second_ctx);
+    TEST_ASSERT_EQUAL_INT(NETWORK_OK, network_manager_start(&cb));
+    TEST_ASSERT_EQUAL_INT(1, wifi_mgmt_mock_emit(WIFI_MGMT_EVENT_CONNECTED));
     TEST_ASSERT_EQUAL_UINT(connected_before + 1U, s_app.connected_calls);
+    TEST_ASSERT_EQUAL_PTR(&second_ctx, s_app.last_context);
 }
 
 /* Synchronous-connect-rejection regression (review finding 5): a connect
@@ -685,10 +678,12 @@ static void test_synchronous_connect_rejection_is_startup_failure(void)
     TEST_ASSERT_EQUAL_UINT(1U, s_app.disconnected_calls);
     TEST_ASSERT_EQUAL_UINT(0U, s_app.connected_calls);
 
-    /* The same rollback as a startup failure: nothing stays registered. */
+    /* The same rollback as a startup failure: nothing stays registered.  The
+     * three subscriptions are released by the backend failure path and again
+     * by the backend stop() of the rollback. */
     counters = wifi_mgmt_mock_get_counters();
     TEST_ASSERT_EQUAL_UINT(1U, counters.connect_calls);
-    TEST_ASSERT_EQUAL_UINT(3U, counters.unsubscribe_calls);
+    TEST_ASSERT_EQUAL_UINT(6U, counters.unsubscribe_calls);
     TEST_ASSERT_EQUAL_UINT(1U, counters.stop_calls);
     TEST_ASSERT_NULL(
         wifi_mgmt_mock_get_subscribed_cb(WIFI_MGMT_EVENT_CONNECTED));
@@ -768,13 +763,19 @@ static void test_start_rejects_invalid_callbacks(void)
     TEST_ASSERT_EQUAL_UINT(0U, counters.subscribe_calls);
 }
 
-static void test_provisioning_accepts_open_ap_password(void)
+/* The platform Wi-Fi backend validates its own configuration: a provisioning
+ * session without a password (an open AP) is rejected before any Wi-Fi call,
+ * so the adapter can never arm an unauthenticated portal. */
+static void test_provisioning_rejects_empty_ap_password(void)
 {
-    const hq_net_config_t config = {
-        .backend = HQ_NET_BACKEND_WIFI,
-        .startup_mode = HQ_NET_STARTUP_MODE_PROVISIONING,
+    const hq_net_wifi_config_t wifi_config = {
+        .startup_mode = HQ_NET_WIFI_STARTUP_MODE_PROVISIONING,
         .provisioning_ap_name = "Kitchen_LED",
         .provisioning_ap_password = "",
+    };
+    const hq_net_config_t config = {
+        .backend = HQ_NET_BACKEND_WIFI,
+        .backend_config = &wifi_config,
     };
     const hq_net_callbacks_t callbacks = {
         .on_connected = on_connected,
@@ -783,8 +784,9 @@ static void test_provisioning_accepts_open_ap_password(void)
         .context = NULL,
     };
 
-    TEST_ASSERT_EQUAL_INT(HQ_NET_OK, hq_net_start(&config, &callbacks));
-    TEST_ASSERT_EQUAL_UINT(1U,
+    TEST_ASSERT_EQUAL_INT(HQ_NET_ERR_INVALID_ARGUMENT,
+                          hq_net_start(&config, &callbacks));
+    TEST_ASSERT_EQUAL_UINT(0U,
                            wifi_mgmt_mock_get_counters().set_ap_credentials_calls);
 }
 
@@ -811,9 +813,12 @@ static void test_failed_start_rolls_back_and_allows_restart(void)
     TEST_ASSERT_EQUAL_INT(NETWORK_ERR_START_FAILED,
                           network_manager_start(&cb));
 
-    /* Rollback: everything is unregistered, the manager is stopped. */
+    /* Rollback: everything is unregistered, the manager is stopped.  The
+     * three product subscriptions are released twice: once by the Wi-Fi
+     * backend's own failure path and once by the backend stop() hq_net runs
+     * during the rollback. */
     counters = wifi_mgmt_mock_get_counters();
-    TEST_ASSERT_EQUAL_UINT(3U, counters.unsubscribe_calls);
+    TEST_ASSERT_EQUAL_UINT(6U, counters.unsubscribe_calls);
     TEST_ASSERT_EQUAL_UINT(1U, counters.stop_calls);
     TEST_ASSERT_NULL(
         wifi_mgmt_mock_get_subscribed_cb(WIFI_MGMT_EVENT_CONNECTED));
@@ -1251,13 +1256,13 @@ int main(void)
 
     /* 6. stale callbacks */
     RUN_TEST(test_late_event_after_stop_is_dropped);
-    RUN_TEST(test_stale_token_from_previous_session_is_dropped);
+    RUN_TEST(test_late_snapshot_from_previous_session_is_dropped);
     RUN_TEST(test_stop_disarms_and_unsubscribes);
     RUN_TEST(test_stop_is_idempotent);
 
     /* 7. API contract */
     RUN_TEST(test_start_rejects_invalid_callbacks);
-    RUN_TEST(test_provisioning_accepts_open_ap_password);
+    RUN_TEST(test_provisioning_rejects_empty_ap_password);
     RUN_TEST(test_double_start_is_rejected);
     RUN_TEST(test_failed_start_rolls_back_and_allows_restart);
     RUN_TEST(test_synchronous_connect_rejection_is_startup_failure);

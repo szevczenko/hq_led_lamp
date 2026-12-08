@@ -5,12 +5,13 @@
  *
  * Runs the production components/mqtt_cfg code against:
  *   - the REAL POSIX OSAL filesystem backend on a temporary LittleFS
- *     volume (platform/hq_platform/src/osal/posix + vendored littlefs),
- *     so /config/mqtt.json and the /cert certificate files are really
- *     read through the logical OSAL paths the mount resolves,
- *   - the REAL mqtt_config codec (platform src/mongoose/mqtt_config.c),
- *     so the verified-TLS values mqtt_cfg pushes into the Mongoose
- *     transport are asserted through the actual configuration module,
+ *     volume (platform/hq_platform/src/core/hq_osal/posix + vendored
+ *     littlefs), so /config/mqtt.json and the /cert certificate files are
+ *     really read through the logical OSAL paths the mount resolves,
+ *   - the REAL mqtt_config codec
+ *     (platform/hq_platform/src/connectivity/hq_mqtt/mqtt_config.c), so the
+ *     verified-TLS values mqtt_cfg pushes into the Mongoose transport are
+ *     asserted through the actual configuration module,
  *   - a test-only mqtt_app double (mqtt_app_mock.c) and a lamp-control
  *     double (lamp_control_mock.c) for the deterministic fail-off checks.
  *
