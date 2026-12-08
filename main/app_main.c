@@ -86,6 +86,18 @@
  *      TASK-110), consumed at the TLS gate.  A Wi-Fi connection alone, an
  *      invalid or missing identity, or any rejected broker/TLS
  *      configuration can never enable the output.
+ *   9. OTA boot confirmation (TASK-414, migration plan L5) belongs to the
+ *      OSAL.  init_ota_boot_confirm() runs osal_ota_init() once before the
+ *      state machine starts, which only READS the running slot's boot state
+ *      (PENDING_VERIFY after an update).  The confirmation itself happens in
+ *      exactly one place — the supervisor's APP_STATE_ONLINE branch, through
+ *      ota_boot_confirm_poll() ->
+ *      osal_ota_needs_confirmation() / osal_ota_confirm_running_image() —
+ *      so a gate failure, a retry loop or a safe-off park before ONLINE
+ *      leaves the image unconfirmed and the bootloader rolls it back on the
+ *      next reset (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y in every
+ *      sdkconfig.defaults profile).  ota_manager (tb_ota_manager) drives only
+ *      the ThingsBoard download/apply lifecycle and has no confirmation API.
  *
  *  ## Supervisor loop and watchdog ownership (TASK-115)
  *
@@ -140,6 +152,7 @@
 #include "osal_dir.h"
 #include "osal_file.h"
 #include "osal_task.h"
+#include "ota_boot_confirm.h"
 #include "ota_manager.h"
 #include "sdkconfig.h"
 #include "tb_application.h"
@@ -251,6 +264,44 @@ static void ota_on_indicator(bool on, void *ctx)
 static void ota_restart(void)
 {
     esp_restart();
+}
+
+/**
+ * @brief Online predicate handed to the OTA boot-confirmation unit.
+ *
+ * The OSAL confirms the running image only while the state machine reports
+ * ONLINE (TASK-414): no gate, retry or safe-off path can reach it, which is
+ * what keeps the bootloader rollback effective for an image that fails
+ * before ONLINE.
+ */
+static bool app_is_online(void *ctx)
+{
+    (void)ctx;
+    return app_state_current() == APP_STATE_ONLINE;
+}
+
+/**
+ * @brief Initialize the OSAL-owned OTA boot confirmation (TASK-414).
+ *
+ * Runs before the state machine starts; it reads the running slot's boot
+ * state once and confirms nothing.  The confirmation itself happens in the
+ * ONLINE state through ota_boot_confirm_poll().
+ */
+static void init_ota_boot_confirm(void)
+{
+    const ota_boot_confirm_config_t cfg = {
+        .is_online = app_is_online,
+        .retry_ms = 0u,  /* OTA_BOOT_CONFIRM_RETRY_MS_DEFAULT */
+        .now_ms = NULL,  /* OSAL monotonic clock */
+        .ctx = NULL,
+    };
+
+    if (ota_boot_confirm_init(&cfg) != OTA_BOOT_CONFIRM_OK)
+    {
+        ESP_LOGE(TAG, "OTA boot confirmation init failed; a freshly updated "
+                      "image will not be confirmed and the bootloader rolls "
+                      "back on the next reset");
+    }
 }
 
 static void init_ota_manager(const esp_app_desc_t *app)
@@ -1254,7 +1305,6 @@ static void supervise_iteration(void)
         {
             (void)app_state_deliver(APP_EVENT_SYNC_COMPLETE,
                                     APP_OWNER_INTEGRATION);
-            ota_manager_request_image_confirmation();
             ota_manager_request_check();
         }
         else if (report_entry)
@@ -1264,6 +1314,11 @@ static void supervise_iteration(void)
         break;
 
     case APP_STATE_ONLINE:
+        /* TASK-414: the OTA boot confirmation happens here and nowhere else.
+         * ONLINE is the first healthy state after sync, so an image that
+         * fails any earlier gate is never confirmed and the bootloader rolls
+         * it back on the next reset. */
+        (void)ota_boot_confirm_poll();
         tb_application_poll(s_tb_client);
         if (tb_application_take_firmware_hint())
         {
@@ -1388,6 +1443,11 @@ void app_main(void)
 #if CONFIG_KLC_FACTORY_RESET_ENABLE
     init_factory_reset();
 #endif
+
+    /* OTA boot control (TASK-414): the OSAL reads the running slot's boot
+     * state once, before any gate can pass.  Confirmation happens later, in
+     * the ONLINE state only (ota_boot_confirm_poll()). */
+    init_ota_boot_confirm();
 
     /* Application state machine + watchdog (TASK-115).  The supervisor
      * loop below is the single watchdog-feeding task. */

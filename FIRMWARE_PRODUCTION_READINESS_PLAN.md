@@ -295,32 +295,71 @@ Short press ignored; bounce ignored; a hold triggers exactly once; order
 
 ### Changes
 
-- `sdkconfig.defaults`: `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`.
+- `sdkconfig.defaults`, `sdkconfig.defaults.esp32s3`, `sdkconfig.defaults.esp32c6`:
+  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` (every board profile).
   Requires reflashing the bootloader (`idf.py flash` does it automatically).
-- `components/ota_manager`: after `APP_EVENT_SYNC_COMPLETE` call
-  `tb_firmware_update_confirm_health()` (**[PLATFORM]**, exists, currently unused).
-  A new image that does not reach synchronization rolls back to the previous one after reset
-  (application watchdog → FATAL → reset).
+- `components/ota_manager`: the **OSAL** is the single owner of boot
+  confirmation (TASK-414 / migration plan L5, `docs/MIGRATION_PLAN.md` §3.6):
+  - `ota_boot_confirm_init()` runs once during boot and calls
+    `osal_ota_init()`, which only reads the running slot's boot state;
+  - `ota_boot_confirm_poll()` from the supervisor's `ONLINE` state calls
+    `osal_ota_needs_confirmation()` and then
+    `osal_ota_confirm_running_image()`;
+  - `tb_ota_manager` keeps the ThingsBoard download/apply lifecycle only and
+    has no bootloader-confirmation API.  The product no longer calls
+    `ota_manager_request_image_confirmation()` (removed) or
+    `tb_firmware_update_confirm_health()`.
+
+  A new image that does not reach `ONLINE` stays unconfirmed, so the
+  bootloader reverts to the previous slot on the next reset (the application
+  watchdog → FATAL → reset path included).
 - **[PLATFORM]** `platform/hq_platform/src/integrations/hq_thingsboard/tb_firmware_update.c`: in `fw_report_state()` also publish
   `current_fw_title`/`current_fw_version` (ThingsBoard standard); `fw_title`/`fw_version` stay for compatibility.
   Test in `tests/thingsboard/tb_tests_provision_claim_fwu.c`.
-- `tests/ota/on_target_ota_check.py`: new scenario `--expect rollback` (an image that does not confirm itself
-  – e.g. a build with `confirm_health` deliberately disabled – returns to the old version after restart).
+- `tests/ota/hil_boot_confirm.py`: on-target HIL helper for the two L5
+  scenarios — `stage` writes an image into an OTA slot and selects it as
+  `ESP_OTA_IMG_NEW`; `check --expect confirm|reboot|rollback` asserts the
+  `[osal_ota]` / `[ota_boot]` / `--> online` log markers.
 
 ### Host tests
 
-`tests/ota_manager`: confirm called exactly once after synchronization; no confirm in SAFE_OFF/FATAL.
+`tests/ota_manager`: `ota_boot_confirm_tests` — `osal_ota_init()` runs exactly
+once and never confirms; the image is confirmed only while the online
+predicate is true; a failed confirmation is retried on the bounded schedule;
+`ota_manager_tests` — the ThingsBoard supervisor never confirms the image.
 
 ### Device verification
+
+Follow the platform HIL procedure
+(`hq_platform/docs/THINGBOARD_ESP_HIL_CHECKLIST.md`, section *Rollback*)
+with the lamp's own markers and record both outcomes:
+
+```bash
+# normal confirmation across a reboot
+python3 tests/ota/hil_boot_confirm.py stage --slot ota_1 --image /tmp/klc-ok.bin
+idf.py -p /dev/ttyUSB1 flash && idf.py -p /dev/ttyUSB1 monitor   # capture
+python3 tests/ota/hil_boot_confirm.py check --expect confirm \
+  --log /tmp/klc_hil_confirm.log --version <new-version>
+python3 tests/ota/hil_boot_confirm.py check --expect reboot \
+  --log /tmp/klc_hil_reboot.log  --version <new-version>
+
+# rollback: an image that fails a gate before ONLINE
+python3 tests/ota/hil_boot_confirm.py stage --slot ota_1 --image /tmp/klc-bad.bin
+idf.py -p /dev/ttyUSB1 monitor            # capture boot 1 (fails its gate)
+# reset the board, capture boot 2
+python3 tests/ota/hil_boot_confirm.py check --expect rollback \
+  --log /tmp/klc_hil_rollback_boot1.log --log /tmp/klc_hil_rollback_boot2.log \
+  --version <bad-version> --previous <old-version>
+```
 
 During stage 9 (OTA update) additionally:
 
 ```bash
-grep -E "confirm|rollback|pending verify" /tmp/klc_ota.log
+grep -E "osal_ota|ota_boot|rollback|pending verify" /tmp/klc_ota.log
 tb "$TB_BASE_URL/api/plugins/telemetry/DEVICE/$DEV_ID/values/timeseries?keys=current_fw_title,current_fw_version,fw_state"
 ```
 
-**DoD:** the image confirms itself after synchronization; an unconfirmed image rolls back to the previous one; ThingsBoard shows `current_fw_version`.
+**DoD:** the image confirms itself only after `ONLINE` (`osal_ota_*` is the sole owner, TASK-414); an image that fails a gate before `ONLINE` rolls back to the previous one; ThingsBoard shows `current_fw_version`.
 
 ---
 
@@ -458,7 +497,8 @@ python3 scripts/thingsboard/ota_deploy.py status --device klc-kitchen-99
 
 - log: `DOWNLOADING ... version=1.0.3` → `image activated` → restart →
   `Firmware: title=kitchen_led_controller version=1.0.3` → `last_state=UPDATED`,
-- stage 4: image confirmed (`confirm`), no rollback,
+- stage 4: image confirmed after `ONLINE` by the OSAL
+  (`[ota_boot] Running OTA image confirmed`), no rollback,
 - ThingsBoard: `fw_state=UPDATED`, `current_fw_version=1.0.3`,
 - stage 1: the lamp state from before the update is restored (`sync source=client`).
 

@@ -136,7 +136,7 @@ cmake --build /tmp/klc_ota_manager
 ctest --test-dir /tmp/klc_ota_manager --output-on-failure
 ```
 
-Checks OTA lifecycle supervision, progress handling, indicator ownership, failure recovery, restart scheduling, updater initialization retries, and image confirmation (requested after the first sync, retried every second until the updater accepts it).
+Checks OTA lifecycle supervision, progress handling, indicator ownership, failure recovery, restart scheduling and updater initialization retries (`ota_manager_tests`), plus the OSAL-owned boot confirmation (`ota_boot_confirm_tests`, TASK-414): `osal_ota_init()` runs exactly once at boot and never confirms, the running image is confirmed only while the application is `ONLINE`, and a failed confirmation is retried on a bounded schedule. The ThingsBoard supervisor never confirms the image itself.
 
 ### Network manager
 
@@ -359,6 +359,65 @@ Always clear the shared firmware assignment afterward:
 ```bash
 python3 scripts/thingsboard/ota_deploy.py unassign --device klc-kitchen-99
 ```
+
+## 8.1 OTA Boot Confirmation And Rollback (HIL)
+
+The OSAL is the single owner of the bootloader handshake (TASK-414 /
+`docs/MIGRATION_PLAN.md` §3.6): `osal_ota_init()` runs once during boot and
+only reads the running slot's state, then `osal_ota_confirm_running_image()`
+runs from the supervisor's `ONLINE` state.  `tb_ota_manager` drives only the
+ThingsBoard download/apply lifecycle.  Since
+`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` is set in all three
+`sdkconfig.defaults*` files, an image that fails any gate before `ONLINE`
+stays unconfirmed and the bootloader reverts to the previous slot.
+
+Stable log markers:
+
+```text
+[osal_ota] Running OTA image pending verification
+[ota_boot] Running OTA image pending confirmation; confirming only after online
+[osal_ota] Running OTA image confirmed        <- follows "--> online"
+[ota_boot] Running OTA image confirmed
+[ota_boot] Running OTA image already confirmed <- boot after a confirmed image
+```
+
+`tests/ota/hil_boot_confirm.py stage` writes an image into an OTA slot and
+selects it as `ESP_OTA_IMG_NEW`; the next boot is then the single
+`PENDING_VERIFY` boot that can confirm it.  `check` asserts the markers of a
+captured log (`--expect confirm|reboot|rollback`).
+
+Rollback needs the bootloader that was built with the rollback symbol, so
+flash once over serial (`idf.py flash`) before running these scenarios.
+
+Normal confirmation across a reboot:
+
+```bash
+python3 tests/ota/hil_boot_confirm.py stage --slot ota_1 --image /tmp/klc-ok.bin
+timeout 1m idf.py monitor -p /dev/ttyUSB1 > /tmp/klc_confirm.log
+python3 tests/ota/hil_boot_confirm.py check --expect confirm \
+  --log /tmp/klc_confirm.log --version <new-version>
+
+# reset the board
+timeout 1m idf.py monitor -p /dev/ttyUSB1 > /tmp/klc_reboot.log
+python3 tests/ota/hil_boot_confirm.py check --expect reboot \
+  --log /tmp/klc_reboot.log --version <new-version>
+```
+
+Rollback after an image fails a gate before `ONLINE`:
+
+```bash
+python3 tests/ota/hil_boot_confirm.py stage --slot ota_1 --image /tmp/klc-bad.bin
+timeout 1m idf.py monitor -p /dev/ttyUSB1 > /tmp/klc_rb_boot1.log
+# reset the board
+timeout 1m idf.py monitor -p /dev/ttyUSB1 > /tmp/klc_rb_boot2.log
+python3 tests/ota/hil_boot_confirm.py check --expect rollback \
+  --log /tmp/klc_rb_boot1.log --log /tmp/klc_rb_boot2.log \
+  --version <bad-version> --previous <old-version>
+```
+
+`--log` may be repeated: the consecutive boots of one run are validated in
+the given order.  Both outcomes must be recorded before the stage is
+considered complete.
 
 ## 9. Full Regression Command
 

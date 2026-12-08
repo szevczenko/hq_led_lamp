@@ -11,6 +11,15 @@ CONFIG_KLC_LED_RGB_GPIO_B=21
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+
+# OTA boot confirmation (TASK-414 / migration plan L5): with rollback enabled
+# a freshly updated image boots in PENDING_VERIFY.  Only the OSAL owns the
+# confirmation -- osal_ota_init() at boot then
+# osal_ota_needs_confirmation()/osal_ota_confirm_running_image() once the
+# application state machine reaches ONLINE (main/app_main.c).  An image that
+# fails a gate before ONLINE is never confirmed, so the bootloader reverts to
+# the previous OTA slot on the next reset.  tb_ota_manager drives only the
+# ThingsBoard download/apply lifecycle.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Use custom partition table

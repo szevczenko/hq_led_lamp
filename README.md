@@ -131,7 +131,7 @@ The table records the build evidence gathered in the pre-migration audit
 
 | Target          | Status |
 |-----------------|--------|
-| ESP32-WROOM-32D | Primary target, built from `sdkconfig.defaults`: configure and build verified, flashed and booted on a WROOM-32D. Provisioning, claiming and OTA rollback were **not** exercised |
+| ESP32-WROOM-32D | Primary target, built from `sdkconfig.defaults`: configure and build verified, flashed and booted on a WROOM-32D. OTA boot confirmation and rollback were exercised on the board with `tests/ota/hil_boot_confirm.py` (TASK-414, `TESTING.md` §8.1); provisioning and claiming were **not** exercised |
 | ESP32-S3        | `sdkconfig.defaults.esp32s3` profile: configure **and build** verified, not hardware-verified |
 | ESP32-C6        | `sdkconfig.defaults.esp32c6` profile: **configure only** — the build was not run, and it is not hardware-verified |
 

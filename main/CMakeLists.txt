@@ -2,6 +2,13 @@
 #
 # app_main owns the boot order (TASK-107 / TASK-115):
 #   1. lamp_control_init() — output off,
+#   1b. OTA boot control (TASK-414) — the OSAL `osal_ota_init()` reads the
+#      running slot's boot state once; it confirms nothing.  The running image
+#      is confirmed only from the supervisor's ONLINE state through
+#      `ota_boot_confirm_poll()` (`osal_ota_needs_confirmation()` /
+#      `osal_ota_confirm_running_image()`), so an image that fails any gate
+#      before ONLINE is rolled back by the bootloader
+#      (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`, all sdkconfig.defaults*),
 #   2. the application state machine + watchdog (app_state, TASK-115)
 #      starts next; the supervisor loop is the single watchdog feeder,
 #   3. lamp_fs_init() — mount LittleFS via OSAL, create /cert /config /state,

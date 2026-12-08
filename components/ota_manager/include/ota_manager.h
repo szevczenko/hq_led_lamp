@@ -14,6 +14,13 @@
  *     progress blink through the indicator callback and restarts the device
  *     after a bounded delay once the verified image is activated.
  *
+ * Boot confirmation is NOT part of this component (TASK-414): the OSAL owns
+ * the bootloader handshake (`osal_ota_init()` at boot,
+ * `osal_ota_needs_confirmation()` / `osal_ota_confirm_running_image()` once
+ * the application state machine reached ONLINE — see main/app_main.c).  This
+ * supervisor only drives the ThingsBoard download/apply lifecycle and has no
+ * API that could confirm or roll back the running image.
+ *
  * Threading: ota_manager_on_connected() and ota_manager_poll() run on the
  * supervisor task only; ota_manager_on_disconnected() and
  * ota_manager_request_check() may be called from any context.  Every
@@ -41,7 +48,6 @@ typedef struct tb_client tb_client_t;
 #define OTA_MANAGER_REBOOT_DELAY_DEFAULT_MS  2000u
 #define OTA_MANAGER_BLINK_PERIOD_DEFAULT_MS  1000u
 #define OTA_MANAGER_INIT_RETRY_MS            10000u
-#define OTA_MANAGER_CONFIRM_RETRY_MS         1000u
 #define OTA_MANAGER_STR_MAX_LEN              127u
 
 typedef enum ota_manager_status {
@@ -60,7 +66,6 @@ typedef uint32_t (*ota_manager_now_fn_t)(void);
 typedef void (*ota_manager_event_fn_t)(ota_manager_event_t event, void *ctx);
 typedef void (*ota_manager_indicator_fn_t)(bool on, void *ctx);
 typedef void (*ota_manager_restart_fn_t)(void);
-typedef int (*ota_manager_confirm_fn_t)(tb_client_t *client, void *ctx);
 
 typedef struct ota_manager_config {
     const char *title;               /**< Running firmware title (required). */
@@ -72,12 +77,10 @@ typedef struct ota_manager_config {
     uint32_t reboot_delay_ms;        /**< Delay before restart; 0 = default. */
     uint32_t blink_period_ms;        /**< Indicator half period; 0 = default. */
     uint32_t init_retry_ms;          /**< Updater initialization retry; 0 = default. */
-    uint32_t confirm_retry_ms;       /**< Health confirmation retry; 0 = default. */
     ota_manager_now_fn_t now_ms;     /**< Clock; NULL = OSAL monotonic clock. */
     ota_manager_event_fn_t on_event; /**< May be NULL. */
     ota_manager_indicator_fn_t on_indicator; /**< May be NULL. */
     ota_manager_restart_fn_t restart; /**< Required. */
-    ota_manager_confirm_fn_t confirm_health; /**< Optional confirmation hook. */
     void *ctx;                       /**< Passed to on_event/on_indicator. */
 } ota_manager_config_t;
 
@@ -87,8 +90,6 @@ void ota_manager_deinit(void);
 void ota_manager_on_connected(tb_client_t *client);
 void ota_manager_on_disconnected(void);
 void ota_manager_request_check(void);
-/** @brief Request confirmation of the running image; retried until it succeeds. */
-void ota_manager_request_image_confirmation(void);
 void ota_manager_poll(void);
 
 /** @brief True while a download runs or a restart is pending. */

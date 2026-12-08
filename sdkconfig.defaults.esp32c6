@@ -15,6 +15,14 @@ CONFIG_KLC_DEFAULT_BRIGHTNESS_PERCENT=100
 CONFIG_KLC_THINGSBOARD_SYNC_TIMEOUT_MS=10000
 CONFIG_KLC_TELEMETRY_PERIOD_MS=30000
 
+# OTA boot confirmation (TASK-414 / migration plan L5): rollback must be
+# available on every board profile, not just the ESP32-WROOM-32D one.  The
+# OSAL is the single confirmation owner: osal_ota_init() at boot and
+# osal_ota_confirm_running_image() only after the application reached ONLINE
+# (main/app_main.c); tb_ota_manager drives only the ThingsBoard
+# download/apply lifecycle.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
 # Wi-Fi HTTP provisioning is selected by the platform Kconfig profile
 # (CONFIG_HQ_WIFI_PROVISIONING*, see defconfig/kitchen_led_controller.defconfig);
 # the old CONFIG_WIFI_HTTP_PROVISIONING_* symbols no longer exist in
