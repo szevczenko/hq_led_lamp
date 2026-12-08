@@ -351,8 +351,9 @@ into a scratch directory and asserts the full matrix above.
 - `scripts/gen_dev_ca.sh`, `scripts/gen_server_csr.sh`,
   `scripts/gen_server_cert.sh`, `scripts/check_pki.py`,
   `scripts/test_pki.py` — implementation of the above.
-- `../KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN.md` §9 — TLS/LAN plan and
-  certificate strategy.
+- `../docs/PRODUCTION_SECURITY.md` — production key custody, image ownership
+  and the fuse-sequence release gate (the development CA described here must
+  never be trusted by a production image).
 - `../SECURITY.md` — supported versions, vulnerability reporting, and the
   "no private keys in artifacts" policy.
 - `../components/mqtt_cfg/README.md` — firmware broker/TLS configuration
