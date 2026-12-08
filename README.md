@@ -51,15 +51,19 @@ opens the portal on either of **two entry paths**:
    instead of leaving the device parked without an AP.
 
 The portal is a temporary access point with an HTTP portal and captive DNS
-on the shared Mongoose process — this build advertises the platform-default
-identity `wifi_provisioning:<MAC>` (the documented demo identity
-`Bimbrownik:<MAC>` / `SuperTrudne1!-_` applies once a product AP identity is
-wired; see `tests/wifi_provisioning_manager/README.md`).  After a submitted
-credential connects, the controller keeps the portal up for the configured
-success grace (`CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS`, default
-2 s), then retires it cleanly — only the portal listeners close; MQTT/TLS
-are untouched — and the boot chain continues to the TLS gate with the now
-saved credential.  If the submitted connection fails before the grace
+on the shared Mongoose process.  The **default AP identity is
+`wifi_provisioning:<MAC>`**: the root `CMakeLists.txt` defaults
+`KLC_WIFI_AP_NAME` to `wifi_provisioning` (it is only overridden by a build
+environment variable) and the platform appends the device MAC, so that is the
+SSID this build advertises.  The demo identity `Bimbrownik:<MAC>` /
+`SuperTrudne1!-_` documented in `tests/wifi_provisioning_manager/README.md` is
+**not** wired into this product; it appears only once a product AP identity
+override is configured at build time.
+After a submitted credential connects, the controller keeps the portal up for
+the configured success grace (`CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS`,
+default 2 s), then retires it cleanly — only the portal listeners close;
+MQTT/TLS are untouched — and the boot chain continues to the TLS gate with the
+now saved credential.  If the submitted connection fails before the grace
 expires, the portal stays up for another attempt (grace-abort).  A
 **credentialed device that connects on the first try** passes the Wi-Fi gate
 straight to TLS and never enters provisioning.  A provisioning failure parks
@@ -100,11 +104,20 @@ To bump the platform, update the submodule in a dedicated MR.
 ## Repository structure
 
 ```
-components/          Product domain components (added in later MRs)
+components/          12 product components: app_config, app_state,
+                     device_identity, factory_reset, lamp_control, lamp_fs,
+                     mqtt_cfg, network_manager, ota_manager, tb_application,
+                     tb_provisioning, wifi_provisioning_manager
 main/                ESP-IDF application entry point
 platform/hq_platform Git submodule — OSAL, Mongoose, Wi-Fi, ThingsBoard
-scripts/             Manufacturing and server helper scripts
-server/              Local ThingsBoard Docker Compose stack
+scripts/thingsboard/ ThingsBoard helpers: provisioning, claiming, OTA deploy,
+                     device reset, payload generation, REST client
+scripts/manufacturing/, scripts/server/
+                     Empty placeholder directories (each holds only a
+                     `.gitkeep`); no manufacturing or server tooling exists
+                     there today
+server/              Local ThingsBoard Docker Compose stack; its helper
+                     scripts live in server/scripts/
 tests/               Host-side unit and integration tests
 CMakeLists.txt       Root project
 partitions.csv       OTA-capable partition table
@@ -113,11 +126,17 @@ sdkconfig.defaults   WROOM-32D build defaults
 
 ## Targets
 
-| Target         | Status          |
-|----------------|-----------------|
-| ESP32-WROOM-32D | Primary (MR 001) |
-| ESP32-S3        | Planned (MR 023) |
-| ESP32-C6        | Planned (MR 023) |
+The table records the build evidence gathered in the pre-migration audit
+(`docs/CLEANUP_INVENTORY.md` §7); it is **not** a production-readiness claim.
+
+| Target          | Status |
+|-----------------|--------|
+| ESP32-WROOM-32D | Primary target, built from `sdkconfig.defaults`: configure and build verified, flashed and booted on a WROOM-32D. Provisioning, claiming and OTA rollback were **not** exercised |
+| ESP32-S3        | `sdkconfig.defaults.esp32s3` profile: configure **and build** verified, not hardware-verified |
+| ESP32-C6        | `sdkconfig.defaults.esp32c6` profile: **configure only** — the build was not run, and it is not hardware-verified |
+
+Neither the S3 nor the C6 profile selects its own lamp type, so both inherit
+the base RGB selection; the intended pins for those boards are still undecided.
 
 ## License
 
