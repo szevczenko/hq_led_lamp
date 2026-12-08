@@ -1,11 +1,12 @@
 # ThingsBoard test device and functional-test harness
 
 Scripts and tests here validate the ThingsBoard-side protocol contract
-(section 8 of `../../KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN.md`) against a
-real ThingsBoard tenant, using only the REST/HTTP API — no firmware or
-hardware required. See `../../Server-side-api` for the tenant REST reference
-and https://thingsboard.io/docs/reference/http-api/ for the device HTTP API
-used to simulate a device.
+(`docs/THINGSBOARD_USER_MANUAL.md` sections 3, 6, 7 and 9 on shared
+attributes, RPC and telemetry, and `docs/THINGSBOARD_CLAIMING_E2E_TEST.md`)
+against a real ThingsBoard tenant, using only the REST/HTTP API — no firmware
+or hardware required. See https://thingsboard.io/docs/reference/http-api/ for
+the tenant REST/HTTP reference and for the device HTTP API used to simulate a
+device.
 
 ## Prerequisites
 

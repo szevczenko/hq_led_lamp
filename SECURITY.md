@@ -13,8 +13,10 @@ Do not open a public issue for a vulnerability.
 
 - Wi-Fi credentials and MQTT configuration are stored in plaintext on
   the device filesystem. Physical access to flash is a known risk.
-  Flash encryption will be evaluated before production deployment.
-  See `KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN.md` §3.2 and §22.
+  Flash encryption will be evaluated before production deployment, which is
+  gated on the release checks in `docs/PRODUCTION_SECURITY.md` (key and image
+  ownership, device provisioning, fuse sequence) and on stage 8 of
+  `FIRMWARE_PRODUCTION_READINESS_PLAN.md`.
 
 - Development CA roots must never appear in production firmware images.
 
