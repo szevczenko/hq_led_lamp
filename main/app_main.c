@@ -760,10 +760,11 @@ static bool load_product_configuration(void)
         return false;
     }
 
-    ESP_LOGI(TAG, "device.json loaded%s: product='%s' hw='%s' tb='%s'",
+    ESP_LOGI(TAG, "device.json loaded%s: product='%s' hw='%s' "
+             "integration='%s'",
              (status == APP_CONFIG_OK_RECOVERED) ? " (recovered)" : "",
              device.product, device.hardware_revision,
-             device.thingsboard_name);
+             device.integration_id);
 
     app_config_manufacturing_doc_t manufacturing;
     status = app_config_load_manufacturing(&manufacturing);

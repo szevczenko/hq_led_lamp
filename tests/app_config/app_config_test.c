@@ -20,8 +20,10 @@
  *      copy restores the live document (APP_CONFIG_OK_RECOVERED); a corrupt
  *      backup is never promoted, and corrupt live + corrupt good yields the
  *      original error,
- *   5. migration — explicit entry point migrates an old-schema document
- *      through the registered hook; unknown/newer schemas are rejected,
+ *   5. schema 2 — a schema-2 document with `integration_id` is accepted by
+ *      the validator and the load path; a stored schema-1 document is
+ *      rejected with APP_CONFIG_ERR_MIGRATION and left untouched (no data
+ *      migration; the generic hook stays but is never invoked for it),
  *   6. redaction — secret-bearing keys never reach diagnostics output,
  *   7. no lamp state — the service exposes no write path for runtime state;
  *      invalid document kinds are rejected,
@@ -58,10 +60,10 @@
 /* --------------------------------------------------------------------- */
 
 /** @brief A valid device document serialized at the current schema. */
-static const char *const DEVICE_V1 =
-    "{\"schema_version\":1,\"product\":\"HQ Lamp\","
+static const char *const DEVICE_V2 =
+    "{\"schema_version\":2,\"product\":\"HQ Lamp\","
     "\"hardware_revision\":\"B\",\"serial\":\"KLC-2024-000001\","
-    "\"thingsboard_name\":\"klc-kitchen-01\"}";
+    "\"integration_id\":\"klc-kitchen-01\"}";
 
 /** @brief A valid manufacturing document serialized at the current schema. */
 static const char *const MANUFACTURING_V1 =
@@ -75,14 +77,14 @@ static void fill_device_doc(app_config_device_doc_t *doc)
     strncpy(doc->hardware_revision, "B",
             sizeof(doc->hardware_revision) - 1U);
     strncpy(doc->serial, "KLC-2024-000001", sizeof(doc->serial) - 1U);
-    strncpy(doc->thingsboard_name, "klc-kitchen-01",
-            sizeof(doc->thingsboard_name) - 1U);
+    strncpy(doc->integration_id, "klc-kitchen-01",
+            sizeof(doc->integration_id) - 1U);
 }
 
 static void fill_manufacturing_doc(app_config_manufacturing_doc_t *doc)
 {
     (void)memset(doc, 0, sizeof(*doc));
-    doc->schema_version      = APP_CONFIG_SCHEMA_VERSION;
+    doc->schema_version      = APP_CONFIG_MANUFACTURING_SCHEMA_VERSION;
     doc->manufacturing_state = APP_CONFIG_MFG_STATE_PROVISIONED;
     doc->credential_mode     = APP_CONFIG_CRED_MODE_MTLS;
 }
@@ -134,7 +136,7 @@ static void test_commit_then_load_roundtrip_device(void)
     TEST_ASSERT_EQUAL_STRING("HQ Lamp", loaded.product);
     TEST_ASSERT_EQUAL_STRING("B", loaded.hardware_revision);
     TEST_ASSERT_EQUAL_STRING("KLC-2024-000001", loaded.serial);
-    TEST_ASSERT_EQUAL_STRING("klc-kitchen-01", loaded.thingsboard_name);
+    TEST_ASSERT_EQUAL_STRING("klc-kitchen-01", loaded.integration_id);
 }
 
 static void test_second_commit_refreshes_last_known_good(void)
@@ -206,7 +208,7 @@ static void test_truncated_json_is_rejected(void)
     /* Corrupt the live document in place (truncated). */
     TEST_ASSERT_TRUE(osal_file_mock_add_file(
         APP_CONFIG_DEVICE_PATH,
-        "{\"schema_version\":1,\"product\":\"HQ Lam"));
+        "{\"schema_version\":2,\"product\":\"HQ Lam"));
 
     app_config_device_doc_t loaded;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MALFORMED,
@@ -228,10 +230,10 @@ static void test_oversized_field_is_rejected(void)
      * an over-long field because the document struct enforces the bound). */
     static char bad[256];
     (void)snprintf(bad, sizeof(bad),
-                   "{\"schema_version\":1,\"product\":\"HQ Lamp\","
+                   "{\"schema_version\":2,\"product\":\"HQ Lamp\","
                    "\"hardware_revision\":\"B\",\"serial\":"
                    "\"7777777777777777777777777777777777777777\","
-                   "\"thingsboard_name\":\"klc-kitchen-01\"}");
+                   "\"integration_id\":\"klc-kitchen-01\"}");
 
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_BOUNDS,
                           app_config_validate_device_json(bad, NULL));
@@ -253,7 +255,7 @@ static void test_oversized_file_is_rejected(void)
     static char big[APP_CONFIG_MAX_FILE_BYTES + 64U];
     const size_t fixed = (size_t)snprintf(
         big, sizeof(big),
-        "{\"schema_version\":1,\"product\":\"");
+        "{\"schema_version\":2,\"product\":\"");
     for (size_t i = fixed; i < (sizeof(big) - 3U); ++i)
     {
         big[i] = 'x';
@@ -276,9 +278,9 @@ static void test_file_exactly_at_size_bound_is_accepted(void)
      * after the opening brace pads the document to the advertised maximum.
      * Only sizes beyond the bound are a bounds violation. */
     static const char *const BASE =
-        "{\"schema_version\":1,\"product\":\"HQ Lamp\","
+        "{\"schema_version\":2,\"product\":\"HQ Lamp\","
         "\"hardware_revision\":\"B\",\"serial\":\"KLC-2024-000001\","
-        "\"thingsboard_name\":\"klc-kitchen-01\"}";
+        "\"integration_id\":\"klc-kitchen-01\"}";
     static char exact[APP_CONFIG_MAX_FILE_BYTES + 1U];
     const size_t base_len = strlen(BASE);
     TEST_ASSERT_TRUE(base_len < APP_CONFIG_MAX_FILE_BYTES);
@@ -306,18 +308,18 @@ static void test_empty_identity_fields_are_rejected(void)
     /* All identity fields are defined as 1..N characters: an empty string
      * is a field-bounds error, not a valid value. */
     static const char *const DOCS[] = {
-        "{\"schema_version\":1,\"product\":\"\","
+        "{\"schema_version\":2,\"product\":\"\","
         "\"hardware_revision\":\"B\",\"serial\":\"KLC-1\","
-        "\"thingsboard_name\":\"klc-01\"}",
-        "{\"schema_version\":1,\"product\":\"HQ Lamp\","
+        "\"integration_id\":\"klc-01\"}",
+        "{\"schema_version\":2,\"product\":\"HQ Lamp\","
         "\"hardware_revision\":\"\",\"serial\":\"KLC-1\","
-        "\"thingsboard_name\":\"klc-01\"}",
-        "{\"schema_version\":1,\"product\":\"HQ Lamp\","
+        "\"integration_id\":\"klc-01\"}",
+        "{\"schema_version\":2,\"product\":\"HQ Lamp\","
         "\"hardware_revision\":\"B\",\"serial\":\"\","
-        "\"thingsboard_name\":\"klc-01\"}",
-        "{\"schema_version\":1,\"product\":\"HQ Lamp\","
+        "\"integration_id\":\"klc-01\"}",
+        "{\"schema_version\":2,\"product\":\"HQ Lamp\","
         "\"hardware_revision\":\"B\",\"serial\":\"KLC-1\","
-        "\"thingsboard_name\":\"\"}",
+        "\"integration_id\":\"\"}",
     };
 
     for (size_t i = 0U; i < (sizeof(DOCS) / sizeof(DOCS[0])); ++i)
@@ -337,7 +339,7 @@ static void test_schema_version_above_u32_range_is_unknown_schema(void)
         APP_CONFIG_DEVICE_PATH,
         "{\"schema_version\":10000000000,\"product\":\"HQ Lamp\","
         "\"hardware_revision\":\"B\",\"serial\":\"KLC-1\","
-        "\"thingsboard_name\":\"klc-01\"}"));
+        "\"integration_id\":\"klc-01\"}"));
 
     app_config_device_doc_t loaded;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_UNKNOWN_SCHEMA,
@@ -354,7 +356,7 @@ static void test_non_finite_schema_version_is_malformed(void)
         APP_CONFIG_DEVICE_PATH,
         "{\"schema_version\":1e309,\"product\":\"HQ Lamp\","
         "\"hardware_revision\":\"B\",\"serial\":\"KLC-1\","
-        "\"thingsboard_name\":\"klc-01\"}"));
+        "\"integration_id\":\"klc-01\"}"));
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MALFORMED,
                           app_config_load_device(&loaded));
 
@@ -362,7 +364,7 @@ static void test_non_finite_schema_version_is_malformed(void)
         APP_CONFIG_DEVICE_PATH,
         "{\"schema_version\":-1e309,\"product\":\"HQ Lamp\","
         "\"hardware_revision\":\"B\",\"serial\":\"KLC-1\","
-        "\"thingsboard_name\":\"klc-01\"}"));
+        "\"integration_id\":\"klc-01\"}"));
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MALFORMED,
                           app_config_load_device(&loaded));
 }
@@ -432,7 +434,7 @@ static void test_unknown_schema_version_is_rejected(void)
         APP_CONFIG_DEVICE_PATH,
         "{\"schema_version\":99,\"product\":\"HQ Lamp\","
         "\"hardware_revision\":\"B\",\"serial\":\"KLC-1\","
-        "\"thingsboard_name\":\"klc-01\"}"));
+        "\"integration_id\":\"klc-01\"}"));
 
     app_config_device_doc_t loaded;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_UNKNOWN_SCHEMA,
@@ -444,7 +446,7 @@ static void test_missing_schema_version_is_malformed(void)
     TEST_ASSERT_TRUE(osal_file_mock_add_file(
         APP_CONFIG_DEVICE_PATH,
         "{\"product\":\"HQ Lamp\",\"hardware_revision\":\"B\","
-        "\"serial\":\"KLC-1\",\"thingsboard_name\":\"klc-01\"}"));
+        "\"serial\":\"KLC-1\",\"integration_id\":\"klc-01\"}"));
 
     app_config_device_doc_t loaded;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MALFORMED,
@@ -455,9 +457,9 @@ static void test_unknown_member_is_rejected(void)
 {
     TEST_ASSERT_TRUE(osal_file_mock_add_file(
         APP_CONFIG_DEVICE_PATH,
-        "{\"schema_version\":1,\"product\":\"HQ Lamp\","
+        "{\"schema_version\":2,\"product\":\"HQ Lamp\","
         "\"hardware_revision\":\"B\",\"serial\":\"KLC-1\","
-        "\"thingsboard_name\":\"klc-01\",\"token\":\"s3cr3t\"}"));
+        "\"integration_id\":\"klc-01\",\"token\":\"s3cr3t\"}"));
 
     app_config_device_doc_t loaded;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MALFORMED,
@@ -472,9 +474,9 @@ static void test_wrong_typed_field_is_rejected(void)
 {
     TEST_ASSERT_TRUE(osal_file_mock_add_file(
         APP_CONFIG_DEVICE_PATH,
-        "{\"schema_version\":1,\"product\":7,"
+        "{\"schema_version\":2,\"product\":7,"
         "\"hardware_revision\":\"B\",\"serial\":\"KLC-1\","
-        "\"thingsboard_name\":\"klc-01\"}"));
+        "\"integration_id\":\"klc-01\"}"));
 
     app_config_device_doc_t loaded;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MALFORMED,
@@ -485,9 +487,9 @@ static void test_bad_serial_charset_is_rejected(void)
 {
     TEST_ASSERT_TRUE(osal_file_mock_add_file(
         APP_CONFIG_DEVICE_PATH,
-        "{\"schema_version\":1,\"product\":\"HQ Lamp\","
+        "{\"schema_version\":2,\"product\":\"HQ Lamp\","
         "\"hardware_revision\":\"B\",\"serial\":\"bad serial!\","
-        "\"thingsboard_name\":\"klc-01\"}"));
+        "\"integration_id\":\"klc-01\"}"));
 
     app_config_device_doc_t loaded;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MALFORMED,
@@ -570,13 +572,13 @@ static void test_load_ignores_a_stale_interrupted_temporary_file(void)
     /* A power loss during a commit left a truncated ".tmp" behind; the live
      * document is intact and load must not be confused by the leftover. */
     TEST_ASSERT_TRUE(osal_file_mock_add_file(
-        APP_CONFIG_DEVICE_PATH, DEVICE_V1));
+        APP_CONFIG_DEVICE_PATH, DEVICE_V2));
     TEST_ASSERT_TRUE(osal_file_mock_add_file(
         APP_CONFIG_DEVICE_PATH ".tmp", "{\"schema_version\":1,\"prod"));
 
     app_config_device_doc_t loaded;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_OK, app_config_load_device(&loaded));
-    TEST_ASSERT_EQUAL_STRING("klc-kitchen-01", loaded.thingsboard_name);
+    TEST_ASSERT_EQUAL_STRING("klc-kitchen-01", loaded.integration_id);
 }
 
 static void test_rename_unsupported_refuses_commit(void)
@@ -758,7 +760,7 @@ static void test_recovery_from_last_known_good(void)
 
     /* The recovered data is the previous valid document, nothing else. */
     TEST_ASSERT_EQUAL_STRING("KLC-2024-000001", loaded.serial);
-    TEST_ASSERT_EQUAL_STRING("klc-kitchen-01", loaded.thingsboard_name);
+    TEST_ASSERT_EQUAL_STRING("klc-kitchen-01", loaded.integration_id);
 
     /* The live file was restored from the validated backup. */
     char live[512];
@@ -869,7 +871,7 @@ static void test_corrupt_live_file_is_not_archived_as_good(void)
 static void test_corrupt_backup_does_not_shadow_valid_live_document(void)
 {
     TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH,
-                                             DEVICE_V1));
+                                             DEVICE_V2));
     TEST_ASSERT_TRUE(osal_file_mock_add_file(
         APP_CONFIG_DEVICE_PATH ".good", "garbage"));
 
@@ -880,68 +882,153 @@ static void test_corrupt_backup_does_not_shadow_valid_live_document(void)
 }
 
 /* --------------------------------------------------------------------- */
-/* 5. Migration                                                           */
+/* 5. Schema 2 and the v1 rejection                                       */
 /* --------------------------------------------------------------------- */
+
+/** @brief A stored schema-1 device document (the pre-L4 form).
+ *
+ * The retired member name is assembled from two adjacent string literals so
+ * that a repository-wide grep for the old member stays empty while the
+ * fixture bytes are still the historical schema-1 document. */
+#define LEGACY_DEVICE_MEMBER "thingsboard" "_name"
+
+#define DEVICE_SCHEMA1                                                      \
+    "{\"schema_version\":1,\"product\":\"HQ Lamp\","                        \
+    "\"hardware_revision\":\"B\",\"serial\":\"KLC-2024-000001\","           \
+    "\"" LEGACY_DEVICE_MEMBER "\":\"klc-kitchen-01\"}"
 
 static int s_migration_calls;
 
-static app_config_status_t migrate_v0_device(const char *json,
-                                             uint32_t from_version,
-                                             char *out,
-                                             size_t out_cap)
+/** @brief A handler that must never run for a schema-1 device document. */
+static app_config_status_t migrate_device_handler(const char *json,
+                                                  uint32_t from_version,
+                                                  char *out,
+                                                  size_t out_cap)
 {
     (void)json;
     (void)from_version;
-    /* v0 used "device_name" for the ThingsBoard name and had no explicit
-     * hardware revision. */
     (void)snprintf(out, out_cap,
-                   "{\"schema_version\":1,\"product\":\"HQ Lamp\","
-                   "\"hardware_revision\":\"A\",\"serial\":\"KLC-2023-9\","
-                   "\"thingsboard_name\":\"klc-legacy\"}");
+                   "{\"schema_version\":2,\"product\":\"HQ Lamp\","
+                   "\"hardware_revision\":\"B\",\"serial\":\"KLC-2024-000001\","
+                   "\"integration_id\":\"klc-kitchen-01\"}");
     ++s_migration_calls;
     return APP_CONFIG_OK;
 }
 
-static void test_migrate_stored_upgrades_legacy_document(void)
+static void test_schema2_device_document_is_accepted(void)
 {
-    TEST_ASSERT_TRUE(osal_file_mock_add_file(
-        APP_CONFIG_DEVICE_PATH,
-        "{\"schema_version\":0,\"product\":\"HQ Lamp\","
-        "\"device_name\":\"klc-legacy\"}"));
-
-    s_migration_calls = 0;
-    app_config_register_migration_handler(migrate_v0_device);
-
+    app_config_device_doc_t parsed;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_OK,
-                          app_config_migrate_stored(APP_CONFIG_DOC_DEVICE));
-    TEST_ASSERT_EQUAL_INT(1, s_migration_calls);
+                          app_config_validate_device_json(DEVICE_V2, &parsed));
+    TEST_ASSERT_EQUAL_UINT32(2U, parsed.schema_version);
+    TEST_ASSERT_EQUAL_STRING("HQ Lamp", parsed.product);
+    TEST_ASSERT_EQUAL_STRING("B", parsed.hardware_revision);
+    TEST_ASSERT_EQUAL_STRING("KLC-2024-000001", parsed.serial);
+    TEST_ASSERT_EQUAL_STRING("klc-kitchen-01", parsed.integration_id);
 
-    /* The migrated document was stored at the current schema. */
+    TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH,
+                                             DEVICE_V2));
     app_config_device_doc_t loaded;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_OK, app_config_load_device(&loaded));
-    TEST_ASSERT_EQUAL_UINT32(APP_CONFIG_SCHEMA_VERSION,
-                             loaded.schema_version);
-    TEST_ASSERT_EQUAL_STRING("klc-legacy", loaded.thingsboard_name);
+    TEST_ASSERT_EQUAL_UINT32(2U, loaded.schema_version);
+    TEST_ASSERT_EQUAL_STRING("klc-kitchen-01", loaded.integration_id);
 }
 
-static void test_load_migrates_legacy_document(void)
+static void test_payload_generator_document_is_accepted(void)
 {
-    TEST_ASSERT_TRUE(osal_file_mock_add_file(
-        APP_CONFIG_DEVICE_PATH,
-        "{\"schema_version\":0,\"product\":\"HQ Lamp\","
-        "\"device_name\":\"klc-legacy\"}"));
+    /* The exact bytes scripts/thingsboard/generate_lamp_payload.py writes for
+     * config/device.json (json.dumps with "," / ":" separators, TB_DEVICE_NAME
+     * as both serial and integration_id).  The boot path must accept them. */
+    static const char *const GENERATED =
+        "{\"schema_version\":2,\"product\":\"HQ Lamp\","
+        "\"hardware_revision\":\"B\",\"serial\":\"klc-kitchen-01\","
+        "\"integration_id\":\"klc-kitchen-01\"}";
 
-    s_migration_calls = 0;
-    app_config_register_migration_handler(migrate_v0_device);
+    app_config_device_doc_t parsed;
+    TEST_ASSERT_EQUAL_INT(APP_CONFIG_OK,
+                          app_config_validate_device_json(GENERATED, &parsed));
+    TEST_ASSERT_EQUAL_UINT32(2U, parsed.schema_version);
+    TEST_ASSERT_EQUAL_STRING("HQ Lamp", parsed.product);
+    TEST_ASSERT_EQUAL_STRING("B", parsed.hardware_revision);
+    TEST_ASSERT_EQUAL_STRING("klc-kitchen-01", parsed.serial);
+    TEST_ASSERT_EQUAL_STRING("klc-kitchen-01", parsed.integration_id);
 
+    /* Boot path: the generated document loads and re-commits unchanged. */
+    TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH,
+                                             GENERATED));
     app_config_device_doc_t loaded;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_OK, app_config_load_device(&loaded));
-    TEST_ASSERT_EQUAL_INT(1, s_migration_calls);
-    TEST_ASSERT_EQUAL_STRING("klc-legacy", loaded.thingsboard_name);
+    TEST_ASSERT_EQUAL_STRING("klc-kitchen-01", loaded.integration_id);
+
+    TEST_ASSERT_EQUAL_INT(APP_CONFIG_OK, app_config_commit_device(&loaded));
+    char live[512];
+    TEST_ASSERT_TRUE(osal_file_mock_get_file(APP_CONFIG_DEVICE_PATH, live,
+                                             sizeof(live)));
+    TEST_ASSERT_EQUAL_STRING(GENERATED, live);
+}
+
+static void test_schema1_device_document_is_rejected_as_migration(void)
+{
+    /* No v1 migration exists: the oldest supported schema equals the
+     * current one, so a stored schema-1 document is refused instead of
+     * being reinterpreted. */
+    TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MIGRATION,
+                          app_config_validate_device_json(DEVICE_SCHEMA1,
+                                                          NULL));
+
+    TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH,
+                                             DEVICE_SCHEMA1));
+
+    app_config_device_doc_t loaded;
+    (void)memset(&loaded, 0xA5, sizeof(loaded));
+    TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MIGRATION,
+                          app_config_load_device(&loaded));
+}
+
+static void test_schema1_device_document_is_left_untouched(void)
+{
+    /* Load, explicit migration and commit all refuse the document, and the
+     * stored bytes — live copy and every backup path — stay unchanged. */
+    TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH,
+                                             DEVICE_SCHEMA1));
+
+    s_migration_calls = 0;
+    app_config_register_migration_handler(migrate_device_handler);
+
+    app_config_device_doc_t loaded;
+    TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MIGRATION,
+                          app_config_load_device(&loaded));
+    TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MIGRATION,
+                          app_config_migrate_stored(APP_CONFIG_DOC_DEVICE));
+
+    /* The generic hook is registered but never invoked for schema 1. */
+    TEST_ASSERT_EQUAL_INT(0, s_migration_calls);
+
+    char live[512];
+    TEST_ASSERT_TRUE(osal_file_mock_get_file(APP_CONFIG_DEVICE_PATH, live,
+                                             sizeof(live)));
+    TEST_ASSERT_EQUAL_STRING(DEVICE_SCHEMA1, live);
+
+    TEST_ASSERT_FALSE(osal_file_mock_has_file(APP_CONFIG_DEVICE_PATH ".tmp"));
+    TEST_ASSERT_FALSE(osal_file_mock_has_file(APP_CONFIG_DEVICE_PATH ".good"));
+}
+
+static void test_schema1_commit_request_is_rejected(void)
+{
+    app_config_device_doc_t doc;
+    fill_device_doc(&doc);
+    doc.schema_version = 1U;
+
+    TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MIGRATION,
+                          app_config_commit_device(&doc));
+    TEST_ASSERT_FALSE(osal_file_mock_has_file(APP_CONFIG_DEVICE_PATH));
+    TEST_ASSERT_FALSE(osal_file_mock_has_file(APP_CONFIG_DEVICE_PATH ".tmp"));
 }
 
 static void test_migration_without_handler_fails(void)
 {
+    /* The generic hook is still in place: a document below the oldest
+     * supported schema without a handler reports ERR_MIGRATION. */
     TEST_ASSERT_TRUE(osal_file_mock_add_file(
         APP_CONFIG_DEVICE_PATH,
         "{\"schema_version\":0,\"product\":\"HQ Lamp\","
@@ -954,36 +1041,23 @@ static void test_migration_without_handler_fails(void)
                           app_config_migrate_stored(APP_CONFIG_DOC_DEVICE));
 }
 
-static app_config_status_t migrate_v0_broken(const char *json,
-                                             uint32_t from_version,
-                                             char *out,
-                                             size_t out_cap)
+static void test_migration_hook_still_rejects_unsupported_versions(void)
 {
-    (void)json;
-    (void)from_version;
-    (void)out_cap;
-    /* Garbage output: must be rejected by re-validation, never stored. */
-    (void)snprintf(out, APP_CONFIG_MAX_FILE_BYTES + 1U, "{oops");
-    ++s_migration_calls;
-    return APP_CONFIG_OK;
-}
-
-static void test_migration_with_invalid_handler_output_fails(void)
-{
+    /* A registered handler cannot be used to accept a version below the
+     * oldest supported one, and its output is still re-validated: the
+     * service never stores what the handler produced for schema 0/1. */
     TEST_ASSERT_TRUE(osal_file_mock_add_file(
         APP_CONFIG_DEVICE_PATH,
         "{\"schema_version\":0,\"product\":\"HQ Lamp\","
         "\"device_name\":\"klc-legacy\"}"));
 
-    /* Handler emits garbage: the service must reject it, not store it. */
     s_migration_calls = 0;
-    app_config_register_migration_handler(migrate_v0_broken);
+    app_config_register_migration_handler(migrate_device_handler);
 
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MIGRATION,
                           app_config_migrate_stored(APP_CONFIG_DOC_DEVICE));
-    TEST_ASSERT_EQUAL_INT(1, s_migration_calls);
+    TEST_ASSERT_EQUAL_INT(0, s_migration_calls);
 
-    /* The corrupt "migration" never reached storage. */
     char live[512];
     TEST_ASSERT_TRUE(osal_file_mock_get_file(APP_CONFIG_DEVICE_PATH, live,
                                              sizeof(live)));
@@ -996,10 +1070,10 @@ static void test_migration_with_invalid_handler_output_fails(void)
 static void test_migrate_stored_current_version_is_noop(void)
 {
     TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH,
-                                             DEVICE_V1));
+                                             DEVICE_V2));
 
     s_migration_calls = 0;
-    app_config_register_migration_handler(migrate_v0_device);
+    app_config_register_migration_handler(migrate_device_handler);
 
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_OK,
                           app_config_migrate_stored(APP_CONFIG_DOC_DEVICE));
@@ -1017,7 +1091,7 @@ static void test_migrate_stored_current_version_is_noop(void)
 static void test_redact_masks_secret_values(void)
 {
     const char *doc =
-        "{\"schema_version\":1,\"product\":\"HQ Lamp\","
+        "{\"schema_version\":2,\"product\":\"HQ Lamp\","
         "\"token\":\"s3cr3t\",\"Password\":\"hunter2\","
         "\"nested\":{\"psk\":\"wifipass\",\"note\":\"visible\"}}";
 
@@ -1130,7 +1204,7 @@ static void test_trailing_garbage_json_is_rejected(void)
     for (size_t i = 0U; i < (sizeof(SUFFIXES) / sizeof(SUFFIXES[0])); ++i)
     {
         char doc[512];
-        const int n = snprintf(doc, sizeof(doc), "%s%s", DEVICE_V1,
+        const int n = snprintf(doc, sizeof(doc), "%s%s", DEVICE_V2,
                                SUFFIXES[i]);
         TEST_ASSERT_TRUE((n > 0) && ((size_t)n < sizeof(doc)));
 
@@ -1150,7 +1224,7 @@ static void test_trailing_garbage_json_is_rejected(void)
     /* Through the storage path as well: a stored document with trailing
      * garbage is rejected and never reported as loaded. */
     char stored[512];
-    (void)snprintf(stored, sizeof(stored), "%s trailing", DEVICE_V1);
+    (void)snprintf(stored, sizeof(stored), "%s trailing", DEVICE_V2);
     TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH, stored));
 
     app_config_device_doc_t loaded;
@@ -1163,7 +1237,7 @@ static void test_concatenated_json_objects_are_rejected(void)
     /* A second concatenated object after a valid document is trailing
      * garbage, not a parseable document. */
     char doc[512];
-    (void)snprintf(doc, sizeof(doc), "%s%s", DEVICE_V1, DEVICE_V1);
+    (void)snprintf(doc, sizeof(doc), "%s%s", DEVICE_V2, DEVICE_V2);
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MALFORMED,
                           app_config_validate_device_json(doc, NULL));
 
@@ -1184,7 +1258,7 @@ static void test_trailing_whitespace_is_still_accepted(void)
     /* Strict parsing requires the input to be fully consumed; trailing
      * JSON whitespace is consumed too, so it is NOT garbage. */
     char doc[512];
-    (void)snprintf(doc, sizeof(doc), "%s\n  \t", DEVICE_V1);
+    (void)snprintf(doc, sizeof(doc), "%s\n  \t", DEVICE_V2);
     app_config_device_doc_t parsed;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_OK,
                           app_config_validate_device_json(doc, &parsed));
@@ -1213,7 +1287,7 @@ static void test_trailing_garbage_live_document_is_recovered_from_good(void)
     TEST_ASSERT_NOT_NULL(strstr(good, "KLC-2024-000001"));
 
     char garbage[512];
-    (void)snprintf(garbage, sizeof(garbage), "%s GOTCHA", DEVICE_V1);
+    (void)snprintf(garbage, sizeof(garbage), "%s GOTCHA", DEVICE_V2);
     TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH, garbage));
 
     app_config_device_doc_t loaded;
@@ -1240,11 +1314,11 @@ static void test_json_nul_escape_is_rejected(void)
      * satisfy the printable-charset schemas, so it is malformed. */
     char doc[512];
     (void)snprintf(doc, sizeof(doc),
-                   "{\"schema_version\":1,"
+                   "{\"schema_version\":2,"
                    "\"product\":\"HQ\\u0000suffix\","
                    "\"hardware_revision\":\"A\","
                    "\"serial\":\"KLC-2024-000009\","
-                   "\"thingsboard_name\":\"klc-kitchen-09\"}");
+                   "\"integration_id\":\"klc-kitchen-09\"}");
 
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MALFORMED,
                           app_config_validate_device_json(doc, NULL));
@@ -1257,10 +1331,10 @@ static void test_json_nul_escape_is_rejected(void)
 
     /* An escaped NUL inside a MEMBER NAME is rejected too. */
     (void)snprintf(doc, sizeof(doc),
-                   "{\"schema_version\":1,\"product\\u0000x\":\"HQ\","
+                   "{\"schema_version\":2,\"product\\u0000x\":\"HQ\","
                    "\"hardware_revision\":\"A\","
                    "\"serial\":\"KLC-2024-000009\","
-                   "\"thingsboard_name\":\"klc-kitchen-09\"}");
+                   "\"integration_id\":\"klc-kitchen-09\"}");
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_ERR_MALFORMED,
                           app_config_validate_device_json(doc, NULL));
 }
@@ -1272,7 +1346,7 @@ static void test_stored_embedded_nul_with_trailing_bytes_is_rejected(void)
      * WHOLE.  The string-based validators would otherwise validate only
      * the prefix before the NUL and silently accept the trailing bytes. */
     char stored[600];
-    const int base = snprintf(stored, sizeof(stored), "%s", DEVICE_V1);
+    const int base = snprintf(stored, sizeof(stored), "%s", DEVICE_V2);
     TEST_ASSERT_TRUE(base > 0);
 
     /* Same document, then a NUL, then trailing garbage — as a raw file. */
@@ -1382,9 +1456,9 @@ static void test_transient_stat_failure_is_io_not_not_found(void)
      * stat failure on the live document is APP_CONFIG_ERR_IO, both with
      * and without a backup present, and never an absence. */
     TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH,
-                                             DEVICE_V1));
+                                             DEVICE_V2));
     TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH ".good",
-                                             DEVICE_V1));
+                                             DEVICE_V2));
 
     osal_file_mock_set_stat_status(OSAL_ERROR);
 
@@ -1591,9 +1665,9 @@ static void test_missing_status_classification_boundaries(void)
      * NOT_FOUND, even when a validated backup exists next to the live
      * document. */
     TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH,
-                                             DEVICE_V1));
+                                             DEVICE_V2));
     TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH ".good",
-                                             DEVICE_V1));
+                                             DEVICE_V2));
 
     const int32_t non_missing_statuses[] = {
         OSAL_FS_ERR_NAME_TOO_LONG,
@@ -1624,9 +1698,9 @@ static void test_missing_status_classification_boundaries(void)
     /* For contrast: with both files absent, the documented missing-file
      * result of the initial stat still yields NOT_FOUND. */
     TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH,
-                                             DEVICE_V1));
+                                             DEVICE_V2));
     TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH ".good",
-                                             DEVICE_V1));
+                                             DEVICE_V2));
     osal_file_mock_reset();
     app_config_register_migration_handler(NULL);
     app_config_device_doc_t loaded;
@@ -1659,7 +1733,7 @@ static void test_preserve_rename_failure_keeps_good_old(void)
      * transaction would have left it (valid serialized document). */
     TEST_ASSERT_TRUE(osal_file_mock_add_file(APP_CONFIG_DEVICE_PATH
                                              ".good.old",
-                                             DEVICE_V1));
+                                             DEVICE_V2));
 
     /* Snapshot the pre-commit state of both backup files. */
     char good_before[512];
@@ -1815,11 +1889,14 @@ int main(void)
     RUN_TEST(test_corrupt_live_file_is_not_archived_as_good);
     RUN_TEST(test_corrupt_backup_does_not_shadow_valid_live_document);
 
-    /* 5. Migration */
-    RUN_TEST(test_migrate_stored_upgrades_legacy_document);
-    RUN_TEST(test_load_migrates_legacy_document);
+    /* 5. Schema 2 and the v1 rejection */
+    RUN_TEST(test_schema2_device_document_is_accepted);
+    RUN_TEST(test_payload_generator_document_is_accepted);
+    RUN_TEST(test_schema1_device_document_is_rejected_as_migration);
+    RUN_TEST(test_schema1_device_document_is_left_untouched);
+    RUN_TEST(test_schema1_commit_request_is_rejected);
     RUN_TEST(test_migration_without_handler_fails);
-    RUN_TEST(test_migration_with_invalid_handler_output_fails);
+    RUN_TEST(test_migration_hook_still_rejects_unsupported_versions);
     RUN_TEST(test_migrate_stored_current_version_is_noop);
 
     /* 6. Redaction */

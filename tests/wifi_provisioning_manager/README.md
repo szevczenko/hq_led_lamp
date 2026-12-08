@@ -86,7 +86,7 @@ anchor on the LittleFS `storage` partition:
 
 | Storage path            | Document                                    |
 |-------------------------|---------------------------------------------|
-| `/config/device.json`   | `{"schema_version":1,"product":…,"hardware_revision":…,"serial":…,"thingsboard_name":…}` |
+| `/config/device.json`   | `{"schema_version":2,"product":…,"hardware_revision":…,"serial":…,"integration_id":…}` |
 | `/config/manufacturing.json` | `{"schema_version":1,"manufacturing_state":1,"credential_mode":1}` (provisioned + PSK) |
 | `/config/mqtt.json`     | broker/TLS document (schema v1, `tls_mode:"mqtts"`, `ca_path:"/cert/ca.crt"`) |
 | `/config/identity.json` | `{"schema_version":1,"client_id":…,"access_token":…}` (labtoken; never logged) |
@@ -1030,7 +1030,7 @@ I (604) klc: Kitchen LED Controller starting (state-machine supervisor)
 [app_state] boot --start(bootstrap)--> filesystem (session 1)
 I (664) klc: Filesystem ready: storage mounted at /littlefs (cert/, config/, state/)
 [app_state] filesystem --fs-ok(filesystem)--> configuration (session 1)
-I (724) klc: device.json loaded: product='HQ Lamp' hw='B' tb='klc-kitchen-01'
+I (724) klc: device.json loaded: product='HQ Lamp' hw='B' integration='klc-kitchen-01'
 I (754) klc: manufacturing.json loaded: state=1 mode=1
 I (844) klc: Device identity loaded (access-token auth, client id ready for ThingsBoard initialization)
 [app_state] configuration --config-ok(configuration)--> network (session 1)

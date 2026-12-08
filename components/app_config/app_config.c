@@ -415,6 +415,16 @@ static app_config_status_t get_bounded_number(const cJSON *object,
 }
 
 /**
+ * @brief Current schema version of a document kind.
+ */
+static uint32_t current_schema_version(app_config_doc_kind_t kind)
+{
+    return (kind == APP_CONFIG_DOC_MANUFACTURING)
+               ? APP_CONFIG_MANUFACTURING_SCHEMA_VERSION
+               : APP_CONFIG_SCHEMA_VERSION;
+}
+
+/**
  * @brief Extract the integral `schema_version` member.
  *
  * Version envelopes have dedicated error categories:
@@ -431,8 +441,13 @@ static app_config_status_t get_bounded_number(const cJSON *object,
  * Non-finite values (NaN, +/-Infinity from inputs such as "1e309" or
  * "-1e309") are rejected before any floating-to-integer conversion, which
  * would otherwise be undefined behavior.
+ *
+ * @param[in]  object   Parsed JSON object.
+ * @param[in]  current  Current schema version of the document kind.
+ * @param[out] out      Extracted version.
  */
 static app_config_status_t get_schema_version(const cJSON *object,
+                                              uint32_t current,
                                               uint32_t *out)
 {
     const cJSON *item =
@@ -479,7 +494,7 @@ static app_config_status_t get_schema_version(const cJSON *object,
     }
 
     const uint32_t version = (uint32_t)v;
-    if (version > APP_CONFIG_SCHEMA_VERSION)
+    if (version > current)
     {
         return APP_CONFIG_ERR_UNKNOWN_SCHEMA;
     }
@@ -539,7 +554,7 @@ static app_config_status_t check_member_keys(const cJSON *object,
 
 static const char *const DEVICE_KEYS[] = {
     "schema_version", "product", "hardware_revision", "serial",
-    "thingsboard_name",
+    "integration_id",
 };
 
 #define DEVICE_KEY_COUNT (sizeof(DEVICE_KEYS) / sizeof(DEVICE_KEYS[0]))
@@ -584,13 +599,14 @@ app_config_status_t app_config_validate_device_json(
     app_config_status_t status = APP_CONFIG_OK;
 
     uint32_t version = 0U;
-    status = get_schema_version(root, &version);
+    status = get_schema_version(root, APP_CONFIG_SCHEMA_VERSION, &version);
     if (status == APP_CONFIG_OK)
     {
         /* Version envelope first: a legacy document (even one whose member
          * set differs from the current schema) must surface ERR_MIGRATION,
          * and a newer one ERR_UNKNOWN_SCHEMA — never a generic malformed
-         * error. */
+         * error.  No v1 handler is registered (the oldest supported schema
+         * equals the current one), so a schema-1 document is rejected. */
         if (version < APP_CONFIG_SCHEMA_VERSION)
         {
             /* Legacy envelope: only the current schema may be materialized
@@ -627,9 +643,9 @@ app_config_status_t app_config_validate_device_json(
         }
         if (status == APP_CONFIG_OK)
         {
-            status = get_bounded_string(root, "thingsboard_name",
-                                        parsed.thingsboard_name,
-                                        sizeof(parsed.thingsboard_name),
+            status = get_bounded_string(root, "integration_id",
+                                        parsed.integration_id,
+                                        sizeof(parsed.integration_id),
                                         false);
         }
 
@@ -687,11 +703,12 @@ app_config_status_t app_config_validate_manufacturing_json(
     app_config_status_t status = APP_CONFIG_OK;
 
     uint32_t version = 0U;
-    status = get_schema_version(root, &version);
+    status = get_schema_version(root, APP_CONFIG_MANUFACTURING_SCHEMA_VERSION,
+                                &version);
     if (status == APP_CONFIG_OK)
     {
         /* Version envelope first (see the device validator). */
-        if (version < APP_CONFIG_SCHEMA_VERSION)
+        if (version < APP_CONFIG_MANUFACTURING_SCHEMA_VERSION)
         {
             status = APP_CONFIG_ERR_MIGRATION;
         }
@@ -834,9 +851,9 @@ static app_config_status_t device_doc_strings_valid(
     }
     if (status == APP_CONFIG_OK)
     {
-        status = typed_string_check(doc->thingsboard_name,
-                                    sizeof(doc->thingsboard_name),
-                                    APP_CONFIG_THINGSBOARD_NAME_MAX_LEN,
+        status = typed_string_check(doc->integration_id,
+                                    sizeof(doc->integration_id),
+                                    APP_CONFIG_INTEGRATION_ID_MAX_LEN,
                                     false, &len);
     }
     return status;
@@ -870,8 +887,8 @@ static bool serialize_device(const app_config_device_doc_t *doc,
         (cJSON_AddStringToObject(root, "hardware_revision",
                                  doc->hardware_revision) != NULL) &&
         (cJSON_AddStringToObject(root, "serial", doc->serial) != NULL) &&
-        (cJSON_AddStringToObject(root, "thingsboard_name",
-                                 doc->thingsboard_name) != NULL);
+        (cJSON_AddStringToObject(root, "integration_id",
+                                 doc->integration_id) != NULL);
 
     char *printed = ok ? cJSON_PrintBuffered(root, (int)cap, 0) : NULL;
     ok = (printed != NULL);
@@ -904,7 +921,7 @@ static bool serialize_manufacturing(const app_config_manufacturing_doc_t *doc,
 
     bool ok =
         (cJSON_AddNumberToObject(root, "schema_version",
-                                 (double)APP_CONFIG_SCHEMA_VERSION) != NULL) &&
+                                 (double)APP_CONFIG_MANUFACTURING_SCHEMA_VERSION) != NULL) &&
         (cJSON_AddNumberToObject(root, "manufacturing_state",
                                  (double)doc->manufacturing_state) != NULL) &&
         (cJSON_AddNumberToObject(root, "credential_mode",
@@ -1024,15 +1041,15 @@ static app_config_status_t validate_stored_len(app_config_doc_kind_t kind,
 static app_config_status_t check_commit_version(app_config_doc_kind_t kind,
                                                 uint32_t schema_version)
 {
-    if (schema_version > APP_CONFIG_SCHEMA_VERSION)
+    const uint32_t current = current_schema_version(kind);
+    if (schema_version > current)
     {
         return APP_CONFIG_ERR_UNKNOWN_SCHEMA;
     }
-    if (schema_version < APP_CONFIG_SCHEMA_VERSION)
+    if (schema_version < current)
     {
         return APP_CONFIG_ERR_MIGRATION;
     }
-    (void)kind;
     return APP_CONFIG_OK;
 }
 
@@ -1078,9 +1095,24 @@ void app_config_register_migration_handler(app_config_migrate_fn_t handler)
 }
 
 /**
+ * @brief Oldest schema version the migration hook accepts for a kind.
+ *
+ * For the device document this equals its current version: no stored
+ * schema is migrated any more, so a schema-1 document stays rejected even
+ * when a handler is registered.
+ */
+static uint32_t oldest_schema_version(app_config_doc_kind_t kind)
+{
+    return (kind == APP_CONFIG_DOC_MANUFACTURING)
+               ? APP_CONFIG_MANUFACTURING_SCHEMA_VERSION
+               : APP_CONFIG_OLDEST_SCHEMA_VERSION;
+}
+
+/**
  * @brief Extract the integral schema_version member of a JSON object.
  */
-static app_config_status_t extract_schema_version(const char *json,
+static app_config_status_t extract_schema_version(app_config_doc_kind_t kind,
+                                                  const char *json,
                                                   uint32_t *out)
 {
     if ((json == NULL) || (out == NULL))
@@ -1097,7 +1129,8 @@ static app_config_status_t extract_schema_version(const char *json,
     }
 
     uint32_t version = 0U;
-    const app_config_status_t status = get_schema_version(root, &version);
+    const app_config_status_t status =
+        get_schema_version(root, current_schema_version(kind), &version);
     cJSON_Delete(root);
 
     if (status == APP_CONFIG_OK)
@@ -1119,6 +1152,15 @@ static app_config_status_t migrate_json(app_config_doc_kind_t kind,
                                         size_t cap)
 {
     if ((s_migration_handler == NULL) || (out == NULL) || (cap == 0U))
+    {
+        return APP_CONFIG_ERR_MIGRATION;
+    }
+
+    /* The hook only serves versions in [oldest, current) for the kind.  For
+     * the device document the oldest supported schema is the current one,
+     * so a schema-1 document is refused here even when a handler happens to
+     * be registered: there is no data migration for v1. */
+    if (from_version < oldest_schema_version(kind))
     {
         return APP_CONFIG_ERR_MIGRATION;
     }
@@ -1272,7 +1314,8 @@ static app_config_status_t load_from_path(app_config_doc_kind_t kind,
     if (status == APP_CONFIG_ERR_MIGRATION)
     {
         uint32_t from_version = 0U;
-        app_config_status_t v = extract_schema_version(buf, &from_version);
+        app_config_status_t v = extract_schema_version(kind, buf,
+                                                       &from_version);
         if (v != APP_CONFIG_OK)
         {
             return v;
@@ -1504,7 +1547,8 @@ app_config_status_t app_config_migrate_stored(app_config_doc_kind_t kind)
         if (status == APP_CONFIG_ERR_MIGRATION)
         {
             uint32_t from_version = 0U;
-            app_config_status_t v = extract_schema_version(buf, &from_version);
+            app_config_status_t v = extract_schema_version(kind, buf,
+                                                           &from_version);
             if (v != APP_CONFIG_OK)
             {
                 status = v;

@@ -134,7 +134,7 @@ static void commit_manufacturing(app_config_mfg_state_t state,
 {
     app_config_manufacturing_doc_t doc;
     (void)memset(&doc, 0, sizeof(doc));
-    doc.schema_version = APP_CONFIG_SCHEMA_VERSION;
+    doc.schema_version = APP_CONFIG_MANUFACTURING_SCHEMA_VERSION;
     doc.manufacturing_state = state;
     doc.credential_mode = mode;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_OK,

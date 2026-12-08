@@ -258,7 +258,8 @@ For this test it helps to temporarily reduce the backoff in `sdkconfig`.
 - Indication: fast lamp blinking (like the OTA indicator).
 - Action: force the output off → `wifi_mgmt_erase_credentials()` (**[PLATFORM]**, exists)
   → delete `/state/*` → restart.
-- **Kept:** `identity.json`, `provisioning.json`, `mqtt.json`, `device.json`, `manufacturing.json`, `/cert`.
+- **Kept:** `identity.json`, `provisioning.json`, `mqtt.json`, `device.json` (schema 2,
+  `integration_id` names the device inside the integration), `manufacturing.json`, `/cert`.
   After the reset the device opens the Wi-Fi portal and returns to the **same** ThingsBoard device.
   Ownership changes through claiming, not through reset.
 
