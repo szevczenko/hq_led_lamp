@@ -1157,9 +1157,266 @@ Counts: 6 pre-migration actions across 8 candidates (`C-02`, `C-07` partly,
 `C-08`, `C-11`, `C-25`, `C-35`, `C-36`, `C-55`, `C-56`), mapped to
 `TASK-403` … `TASK-408`. Everything else is `KEEP` or `DEFER`.
 
----
+### 6.1 Completion record — L0B applied, post-cleanup L0 baseline (TASK-409)
+
+Every pre-migration action in the table above is now **done**, and the L0B
+stage closes with a green baseline at the unchanged pin. This subsection is the
+stage's completion record; it is also the repository copy of the migration MR
+baseline notes that `docs/MIGRATION_PLAN.md` §5 L0 asks to record. Nothing here
+is a migration result: L1-L7 have not started, and no product source,
+configuration, build input or submodule content was changed to produce it.
+
+#### 6.1.1 What was applied
+
+| Task | Candidates | Commit | Action taken |
+| --- | --- | --- | --- |
+| `TASK-403` | `C-02` | `2170298` | Root `Kconfig.projbuild` deleted (inert stub) |
+| `TASK-404` | `C-25`, `C-35` | `d54064b` | `components/.gitkeep`, `tests/.gitkeep` deleted |
+| `TASK-405` | `C-08`, `C-36` | `7d26c68` | Dangling production-plan references fixed in `SECURITY.md`, `scripts/thingsboard/README.md` |
+| `TASK-406` | `C-55`, `C-56` | `15f3cfe` | `Server-side-api` docstring plus the `server/README.md` / `server/PKI.md` links fixed |
+| `TASK-407` | `C-11` | `806ba32` | `.gitignore` ignores `build/x.o` for all 12 host-test projects, nested one included |
+| `TASK-408` | `C-07` descriptive half | `3787a72` | `README.md` structure, target status and AP identity corrected; the pin line is left for L1 |
+
+No candidate was removed beyond `C-02`, `C-25` and `C-35`; every `DEFER` in §5
+stays deferred, and no product source file was deleted.
+
+#### 6.1.2 Baseline revisions
+
+Both baselines used the migration plan's current pin
+`bd8f26f5e4206aedf2f6c43fd26edd72a59fec8f`:
+
+| | Pre-cleanup | Post-cleanup |
+| --- | --- | --- |
+| Parent commit | `06ec1438d2a533dade47fa72e0bac0c72fe640aa` (`06ec143`, immediately before L0B) | `3787a72417f099f37b9625c4148df00c31fae7a1` (`3787a72`, after TASK-408) |
+| Tree hash | `fce6dd84bc5dd0dc7c77649f08d826de7950a1b7` | `712927abf65b4372c929c6b20915969ed9fa4d2c` |
+| Gitlink | `160000 commit bd8f26f...` | `160000 commit bd8f26f...` — unchanged |
+| Checked-out `hq_platform` | `bd8f26f`, detached, clean | `bd8f26f`, detached, clean — unchanged |
+| Nested submodules | `tests/unity` `3a6eb6d`, `cJSON` `6d9f244`, `embedded-cli` `8e796cb`, `littlefs` `adad0fb`, `mbedtls` `0fe989b`, `mongoose` `02bdbb9` | identical to pre-cleanup |
+| Migration-plan target | `0726ba9` present in the object store, **not** checked out (that is L1) | same |
+
+`06ec143` is the commit **immediately before** L0B: `git merge-base
+--is-ancestor 06ec143 2170298` succeeds, and the L0B chain is `06ec143` ->
+`2170298` -> `d54064b` -> `7d26c68` -> `15f3cfe` -> `806ba32` -> `3787a72`.
+
+Both baselines were built in **isolated worktrees outside the working copy**
+(`git worktree add /tmp/klc_pre 06ec143`, `git worktree add /tmp/klc_post
+3787a72`), populated with the submodule at `bd8f26f` and its nested submodules
+before building. The primary worktree was never built in, cleaned, stashed or
+modified; it stayed clean (`git status --porcelain -uall` empty) throughout.
+
+Environment: ESP-IDF **v5.5.5**, CMake 4.3.0, host `GCC 16.2.1` via
+`/usr/lib64/ccache/cc`, 24 cores, OpenSSL headers present, one attached
+ESP32-D0WD-V3 (rev v3.0) on `/dev/ttyUSB1`.
+
+#### 6.1.3 Exact commands
+
+Pre-cleanup; the post-cleanup run is identical with `/tmp/klc_post`:
+
+```bash
+git worktree add /tmp/klc_pre 06ec143
+cd /tmp/klc_pre && git -c protocol.file.allow=always \
+  -c submodule.platform/hq_platform.url=<primary-worktree>/platform/hq_platform \
+  submodule update --init
+cd /tmp/klc_pre/platform/hq_platform && git submodule update --init
+source /home/dima/projects/esp-idf/export.sh
+cd /tmp/klc_pre && rm -rf build sdkconfig sdkconfig.old && idf.py fullclean && idf.py build
+cd /tmp/klc_pre && idf.py -p /dev/ttyUSB1 flash
+cd /tmp/klc_pre && timeout 65 idf.py -p /dev/ttyUSB1 monitor > /tmp/pre_monitor.log 2>&1
+grep -c 'Backtrace:' /tmp/pre_monitor.log
+
+projects=(lamp_control app_config app_state device_identity lamp_fs mqtt_cfg \
+          network_manager network_manager/concurrency tb_application \
+          wifi_provisioning_manager ota_manager factory_reset)
+for project in "${projects[@]}"; do
+  bd="/tmp/host_pre/${project//\//_}"
+  cmake -S "tests/$project" -B "$bd"
+  cmake --build "$bd" --parallel
+  ctest --test-dir "$bd" --output-on-failure
+done
+
+python3 server/scripts/test_pki.py
+```
+
+`rm -rf build sdkconfig` before the build is deliberate: it forces the ESP
+project to derive `sdkconfig` from **tracked** `sdkconfig.defaults` instead of
+the untracked local `sdkconfig` that §7.1 warns about. The 12 projects are
+exactly the array in `.github/workflows/build.yml`; the loop was also replayed
+verbatim with CI's in-tree `build/host-tests/<project>` paths, then those
+directories were removed and the worktree re-checked.
+
+That warning was confirmed rather than assumed. The primary worktree still
+carries an untracked `sdkconfig` whose line 286 reads
+`# CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE is not set`, and building it produces
+`kitchen_led_controller.bin` at **`0x1182f0`** — exactly the §7.1 figure, not
+the `0x118450` that the tracked defaults produce. So §7.1 and §7.2 really do
+describe two different configurations, and only the defaults-derived one is
+reproducible from tracked inputs. §6.1.4's `0x118450` figures are the
+defaults-derived ones (rollback **enabled**), which is what a clean clone and
+CI build.
+
+#### 6.1.4 Results
+
+| Check | Pre-cleanup `06ec143` | Post-cleanup `3787a72` |
+| --- | --- | --- |
+| `idf.py fullclean` | **PASS**, exit 0 | **PASS**, exit 0 |
+| `idf.py build` (`esp32`) | **PASS**, exit 0, `Project build complete.` | **PASS**, exit 0 |
+| Configure validation | **PASS** `-- KLC: partition table OK (7 partitions, LittleFS storage 393216 bytes, flash 4 MB).` | same |
+| `sdkconfig` origin | generated from tracked `sdkconfig.defaults`; line 286 `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`; `CONFIG_IDF_TARGET="esp32"`; `CONFIG_ESPTOOLPY_FLASHSIZE="4MB"` | same |
+| `kitchen_led_controller.bin` | `0x118450` bytes, `0xa7bb0` (**37%**) free | **identical** |
+| bootloader | `0x6660` bytes, **9%** free | **identical** |
+| `CONFIG_KLC_*` definitions | **26** | **26** |
+| Compiler warnings | **1**, submodule-only: `platform/hq_platform/src/mongoose/captive_dns_server.c:34:17: warning: 'be16' defined but not used` | same single warning |
+| Flash | **PASS**, `Hash of data verified.` x4, `Hard resetting via RTS pin...`, `Done` | **PASS**, same |
+| Monitor capture | exit 124 (the expected `timeout` kill), `grep -c 'Backtrace:'` -> **0**, `Guru Meditation` -> **0** | same: **0** / **0** |
+| Boot evidence | `Firmware: title=kitchen_led_controller version=0.1.1 partition=ota_0 ... idf=v5.5.5`; `mqtt_cfg: verified TLS connection established (mqtts://home-assistance.local:8883)`; `[tb_app] applied complete valid desired state: power=off brightness=100`; `[hq_app_state] sync --sync-complete(thingsboard)--> online (session 1)` | also `[osal_ota] Running partition=0x00020000 subtype=0x10 state=VALID`; otherwise same |
+| 12 CI host projects | **PASS**, 12/12 built, **15/15** CTest entries | **PASS**, 12/12, **15/15** |
+| `python3 server/scripts/test_pki.py` | **PASS**, `Ran 6 tests`, `OK` | **PASS**, `Ran 6 tests`, `OK` |
+| `python3 -m py_compile` (11 tracked Python files) | **PASS**, exit 0 | **PASS** |
+| `bash -n` (9 tracked shell scripts) | **PASS** | **PASS** |
+| `git diff --check` | **PASS**, exit 0 | **PASS** |
+| Worktree after the runs | `git status --porcelain -uall` empty | empty |
+
+Per-project CTest totals, identical in both trees: `lamp_control` 1, `app_config`
+2, `app_state` 1, `device_identity` 1, `lamp_fs` 1, `mqtt_cfg` 2,
+`network_manager` 1, `network_manager/concurrency` 1, `tb_application` 1,
+`wifi_provisioning_manager` 2, `ota_manager` 1, `factory_reset` 1 — 15 entries,
+0 failures.
+
+**The cleanup is build-neutral, verified by bytes rather than by size alone.**
+The two `kitchen_led_controller.bin` images are the same length and differ in
+only **72 bytes**, in four regions that are all build-time metadata:
+`0x000073`-`0x000077` (4, app description build time), `0x0000b0`-`0x0000cf`
+(32, compile stamp), `0x01b888`/`0x01b8a0`/`0x01b8b8` (3, per-object stamps),
+and `0x11842f`-`0x11844f` (33, the appended SHA-256, different because the
+timestamps are). Masking those four regions makes the images byte-identical.
+
+#### 6.1.5 What the cleanup demonstrably did and did not do
+
+Confirmed in the post-cleanup worktree: the root `Kconfig.projbuild` is gone
+while `build/kconfigs_projbuild.in` still sources exactly **6** files and the
+only project one is `main/Kconfig.projbuild`, so `C-02` was truly inert as
+predicted; both `.gitkeep` files are gone; `git check-ignore -q` reports
+**IGNORED** for `build/x.o` under all 12 projects including the nested
+`network_manager/concurrency`, while `tests/app_config/config/hq_config.h` is
+still **UNIGNORED**, so `C-11`'s pattern does not shadow the tracked stubs.
+
+#### 6.1.6 What §7 now means
+
+§7.1-§7.6 remain the **TASK-401** record and §7.7 the **TASK-402** record.
+Neither was re-run by L0B and neither is restated here as a new result. §7's
+historical numbers happen to agree with the fresh pre-cleanup run above
+(`0x118450`, 37% free, 15/15 CTest, 6 PKI tests); that agreement is expected,
+because the only change between `d600017` and `06ec143` is this document
+(`git diff --name-only d600017 06ec143` -> one path). The fresh run is what
+this stage certifies.
+
+§7's coverage was checked against `.github/workflows/build.yml` rather than
+taken on trust: its 12-row table and 15 CTest entries do cover every CI
+project. Two gaps were found and are closed or recorded below — the **ESP32-C6
+build**, which §7.3 recorded as not run and which §6.1.7 now runs and finds
+**failing**, and the **untracked `sdkconfig`** that §7.1's flash/monitor check
+depended on, which the fresh runs avoid by deleting `sdkconfig` first.
+
+#### 6.1.7 Anomalies found — reported, not repaired
+
+Both are outside a verification-only task to fix, and repairing either would
+mean editing product tests or the read-only submodule.
+
+**ESP32-C6 does not build at this pin — pre-existing, unrelated to L0B.**
+`idf.py -DIDF_TARGET=esp32c6 -B <dir> -DSDKCONFIG=<dir>/sdkconfig reconfigure`
+passes (`-- KLC: partition table OK (7 partitions, ...)`), but `idf.py -B <dir>
+build` **fails identically at `06ec143` and at `3787a72`**: 6 compilation units
+in the submodule's Mongoose component fail with
+`platform/hq_platform/src/mongoose/mongoose.h:322:10: fatal error:
+soc/rtc_cntl_reg.h: No such file or directory`. `mongoose.h` includes that
+header, and ESP-IDF 5.5.5 ships it only for the Xtensa targets
+(`esp32/esp32c2/esp32c3/esp32s2/esp32s3`), not for the RISC-V C6. This is a
+**platform defect at `bd8f26f`**, not a cleanup regression: L0B changed no C
+source and no build input. It is **not** a baseline requirement — §5 L0 and
+`.github/workflows/build.yml` require the **`esp32`** build, which passes — and
+`C-05` already defers the S3/C6 profiles to a hardware-owner decision. It is
+recorded so the gap is not mistaken for a green C6 build, and so L1's platform
+bump is on notice. The S3 profile, by contrast, **does** configure and build
+(both trees; re-verified: `CONFIG_KLC_BOARD_ESP32_S3=y`,
+`CONFIG_KLC_LED_PWM_GPIO=4`).
+
+**`wifi_provisioning_manager_tests` has a rare pre-existing segfault.** One
+`ctest` run in the pre-cleanup worktree reported
+`***Exception: SegFault`. It is **not** caused by L0B: the four relevant
+sources are byte-identical in both trees
+(`tests/wifi_provisioning_manager/osal_test_support.c`,
+`tests/wifi_provisioning_manager/wifi_provisioning_manager_test.c`,
+`components/wifi_provisioning_manager/wifi_provisioning_manager.c`,
+`platform/hq_platform/src/wifi_provisioning/wifi_provisioning.c`), and the
+system journal shows the **same** signature from builds of unrelated trees
+earlier the same day (`/tmp/hq_t408_build`, a TASK-408 build, and
+`/tmp/base_host`) with identical offsets. Symbolized, both stacks land in
+`test_concurrent_start_stop_is_serialized`'s worker threads calling
+`wifi_provisioning_manager_stop` -> `wifi_provisioning_stop` -> `take_lock` ->
+`osal_mutex_take` while another thread is inside `osal_log_printf`; that host
+double appends to a shared static `s_log` buffer with **no locking**, so 8
+concurrent threads race on `s_log_len`/`s_log`. Measured rate: **1 crash in
+200** consecutive runs of the pre-cleanup binary, **0 in 200** of the
+post-cleanup binary, and 0 in 40+ back-to-back `ctest` and
+`--repeat until-fail:30` runs. It does not invalidate the baseline — the matrix
+passes 15/15 in both trees on every full re-run — but it could turn CI red
+without a real regression. **Recommended follow-up (own task, owner: test
+maintainer):** make `osal_log_printf` thread-safe in
+`tests/wifi_provisioning_manager/osal_test_support.c`, or keep the concurrency
+test off the logging path.
+
+**Toolchain gap, still open.** ESP-IDF **v5.5.5** was used; CI pins
+**v5.5.4**. This baseline does not certify CI's exact toolchain. Carried over
+from §7 and unchanged by L0B; closing it needs an `espressif/idf:v5.5.4`
+container run, which this environment does not provide.
+
+#### 6.1.8 Not run — explicitly marked, not claimed as passing
+
+* **OTA rollback HIL** (a failed-gate image rolled back by the bootloader; a
+  healthy image confirming and surviving a reboot) — not run. Needs two
+  deliberate firmware variants and a controlled reset sequence; that is L5
+  acceptance, and `tests/ota/on_target_ota_check.py` still has no
+  `--expect rollback` mode.
+* **Provisioning on-target flows** (`on_target_smoke_check.py`,
+  `on_target_stale_check.py`, the interactive portal join) — not run.
+* **ThingsBoard PE claiming** (`claim_customer.sh`, `claim_handover.sh`) — not
+  run; no PE licence or tenant here, and `docs/THINGSBOARD_CLAIMING_E2E_TEST.md`
+  already records PE as **NOT PASSED**.
+* **`tests/thingsboard/test_functional.py`** — not run; opt-in by design
+  (`RUN_TB_FUNCTIONAL_TESTS=1`, `TB_API_KEY`, reachable tenant).
+* **ESP32-C6 build** — run and **failed** (§6.1.7), not a baseline requirement.
+  **ESP32-C6 runtime** — not run (no C6 board, and no working C6 build).
+* **ESP32-S3 runtime** — not run (no S3 board attached); the S3 **build** was
+  run and passed.
+* **`server/` Compose stack** (ThingsBoard/PostgreSQL/Caddy) — not started or
+  probed; `server/scripts/check_endpoints.py` not run.
+* **CI's exact ESP-IDF v5.5.4** — not run (§6.1.7).
+* **Migration stages L1-L7 acceptance** — not run; out of scope.
+
+The attached board is a single ESP32-WROOM-class device. Nothing here claims
+that provisioning, OTA, recovery, claiming, S3 or C6 behaviour is verified end
+to end.
+
+#### 6.1.9 Conclusion
+
+**The L0 baseline is green at the pre-migration pin
+`bd8f26f5e4206aedf2f6c43fd26edd72a59fec8f`, before and after the L0B
+cleanup.** Pre-cleanup (`06ec143`) and post-cleanup (`3787a72`) both build,
+flash and boot to `ONLINE` with 0 backtraces, pass all 12 CI host projects
+(15/15 CTest) and pass `test_pki.py`, with identical image sizes, partition
+validation, `CONFIG_KLC_*` counts and a byte-identical image once build
+timestamps are masked. The submodule gitlink and checkout are unchanged at
+`bd8f26f`, no product source or configuration was edited, and every unavailable
+check is marked not run above. **L1 (TASK-410) may proceed on this baseline.**
 
 ## 7. Checks actually run, and their outcomes
+
+> **Historical record.** Everything in §7 was run during **TASK-401** (§7.1-§7.6)
+> and **TASK-402** (§7.7), before any L0B cleanup. None of it is a
+> post-cleanup result and none of it was re-run by L0B. For the current,
+> post-cleanup L0 baseline at the same pin — including the ESP32 build, the
+> full host matrix, the flash/boot check and every check that was *not* run —
+> see **§6.1**.
 
 Everything in section 7.1-7.5 was executed during the **TASK-401** audit.
 Nothing here is reported as passing unless it was run. Where a check was **not**
