@@ -1,10 +1,20 @@
 # hq_led_lamp — repository cleanup inventory (L0A)
 
-Status: **audit only**. This document records what the L0A stage of
-`docs/MIGRATION_PLAN.md` asks for: an inventory of the tracked product files,
-the cleanup candidates found by evidence, and a decision for each. No product
-file is deleted, rewritten, reformatted or moved by this task, and
-`platform/hq_platform` is read-only evidence, not cleanup scope.
+Status: **audit only, decisions finalized in TASK-402**. This document records
+what the L0A stage of `docs/MIGRATION_PLAN.md` asks for: an inventory of the
+tracked product files, the cleanup candidates found by evidence, and a decision
+for each. No product file is deleted, rewritten, reformatted or moved by this
+audit, and `platform/hq_platform` is read-only evidence, not cleanup scope.
+
+**Follow-up tasks live outside this repository.** The actionable pre-migration
+(L0B) cleanup tasks derived from this inventory are
+`TASK-403` … `TASK-408` in
+`/home/dima/projects/hq_workspace/tasks/hq_led_lamp-cleanup-tasks.md`. That file
+is external to `hq_led_lamp`: it is not tracked here, is not part of this
+document's commit or any `hq_led_lamp` diff, and must be reviewed separately by
+an operator. This inventory remains the evidence of record; the external file
+adds paths, dependencies and acceptance criteria per task. See §10 for the
+mapping.
 
 Classification vocabulary: **KEEP**, **REFACTOR**, **MERGE**, **REMOVE**,
 **DEFER**. An item whose users or replacement cannot be established is
@@ -21,8 +31,9 @@ wiring stays in place. Everything else depends on a later stage (L1-L7).
 
 | Item | Value | How it was read |
 | --- | --- | --- |
-| Parent repository HEAD | `5227740fa43bb05e951dba723b4bea12f0d84945` (`5227740`) | `git rev-parse HEAD` |
-| Parent branch | `migration`, 1 commit ahead of `origin/migration` (`git rev-list --left-right --count origin/migration...HEAD` -> `0 1`) | `git branch -vv` |
+| Parent repository HEAD at audit start (TASK-401) | `5227740fa43bb05e951dba723b4bea12f0d84945` (`5227740`) | `git rev-parse HEAD` |
+| Parent repository HEAD at decision review (TASK-402) | `d6000170ecf1fb5b65c74ccf274f0f8e5e971f12` (`d600017`, "TASK-401: Inventory repository and classify cleanup candidates") | `git rev-parse HEAD` |
+| Parent branch | `migration`, 2 commits ahead of `origin/migration` at TASK-402 (`git rev-list --left-right --count origin/migration...HEAD` -> `0 2`); it was 1 ahead at TASK-401 | `git branch -vv` |
 | Recorded submodule gitlink | `160000 commit bd8f26f5e4206aedf2f6c43fd26edd72a59fec8f platform/hq_platform` | `git ls-tree HEAD platform/hq_platform` |
 | Checked-out submodule revision | `bd8f26f5e4206aedf2f6c43fd26edd72a59fec8f` | `git -C platform/hq_platform rev-parse HEAD` |
 | Submodule branch / dirty state | detached `HEAD`; `status --porcelain -uall` empty (0 entries) | `git -C platform/hq_platform rev-parse --abbrev-ref HEAD` |
@@ -57,14 +68,28 @@ tests/{app_state,mqtt_cfg,tb_application,wifi_provisioning_manager}/build/
 tests/{ota,thingsboard,wifi_provisioning_manager}/__pycache__/
 ```
 
+**TASK-402 correction.** `caredentials/` is **not** in that list, and it is
+**not** an ignored path you should expect to find. `.gitignore:52` carries a
+`/caredentials/**` rule, but the directory does not exist in this worktree
+(`ls -d caredentials` -> no such file), so `git status --ignored` enumerates
+nothing for it. The rule is still live: `FIRMWARE_PRODUCTION_READINESS_PLAN.md`,
+`TESTING.md`, `scripts/thingsboard/README.md`,
+`scripts/thingsboard/ota_deploy.py` and `tests/ota/on_target_ota_check.py`
+all read `caredentials/thingboard_token` or `caredentials/device_env.sh`, so
+the rule must stay. This is a secrets-bearing path: it is not a cleanup
+candidate and must never be listed, copied or committed. See `C-57`.
+
 `git status --porcelain -uall` was re-checked after every build and flash run
 described in section 7 and stayed empty, so the audit did not dirty the
 repository.
 
 ### 1.3 Tracked file census
 
-`git ls-files | wc -l` -> **189** tracked entries: 188 files plus the
-`platform/hq_platform` gitlink. Every one of the 188 files is accounted for in
+`git ls-files | wc -l` -> **190** tracked entries **at TASK-402**: 189 files
+plus the `platform/hq_platform` gitlink. TASK-401 recorded **189** entries
+because `docs/CLEANUP_INVENTORY.md` did not exist when it counted; the inventory
+itself is the 189th file. Both numbers are correct for their moment; the census
+below is the current one and every one of the 189 files is accounted for in
 section 2.
 
 | Category | Tracked files |
@@ -76,12 +101,12 @@ section 2.
 | `tests/` (11 host project directories = 12 CI projects, + `ota`, `thingsboard`, `.gitkeep`) | 88 |
 | `scripts/` (thingsboard 9, manufacturing 1, server 1) | 11 |
 | `server/` (5 top-level + 8 `scripts/`) | 13 |
-| `docs/` | 5 |
+| `docs/` (5 pre-existing + this inventory) | 6 |
 | `device/` | 1 |
 | `.github/` | 6 |
-| **Total files** | **188** |
+| **Total files** | **189** |
 | `platform/hq_platform` gitlink | 1 |
-| **Total tracked entries** | **189** |
+| **Total tracked entries** | **190** |
 
 ---
 
@@ -154,7 +179,7 @@ table.
 | `tests/app_state/` | `CMakeLists.txt`, `app_state_test.c` (1716), `config/hq_config.h`, `lamp_control_mock.c/.h`, `osal_test_support.c/.h` | CI host project `app_state`; 1 CTest entry | KEEP; `hq_config.h` stub extended in L2 |
 | `tests/device_identity/` | `CMakeLists.txt`, `device_identity_test.c` (591), `lamp_control_mock.c/.h` | CI host project `device_identity`; 1 CTest entry | KEEP |
 | `tests/factory_reset/` | `CMakeLists.txt`, `factory_reset_test.c`, `hal_gpio_mock.c` | CI host project `factory_reset`; 1 CTest entry | KEEP |
-| `tests/lamp_control/` | `CMakeLists.txt`, `lamp_control_test.c` (1108), `hal_pwm_mock.c/.h`, `README.md`, `unity/{unity.c,unity.h,unity_internals.h,UNITY_LICENSE.txt}` | CI host project `lamp_control` **and** the single vendored Unity 2.7.2 copy shared by 11 of 12 projects (`UNITY_DIR` points here) | KEEP; vendored dependency (C-29) |
+| `tests/lamp_control/` | `CMakeLists.txt`, `lamp_control_test.c` (1108), `hal_pwm_mock.c/.h`, `README.md`, `unity/{unity.c,unity.h,unity_internals.h,UNITY_LICENSE.txt}` | CI host project `lamp_control` **and** the single vendored Unity 2.7.2 copy consumed by the other 11 projects (as `UNITY_DIR`, `LAMP_CONTROL_UNITY_DIR` or a relative path) | KEEP; vendored dependency (C-29) |
 | `tests/lamp_fs/` | `CMakeLists.txt`, `lamp_fs_test.c`, `osal_fs_mock.c/.h`, `README.md` | CI host project `lamp_fs`; 1 CTest entry | KEEP |
 | `tests/mqtt_cfg/` | `CMakeLists.txt`, `mqtt_cfg_test.c` (1192), `mqtt_cfg_tls_it_test.c` (463), `config/hq_config.h`, `device_identity_mock.c`, `lamp_control_mock.c/.h`, `mqtt_app_mock.c/.h` | CI host project `mqtt_cfg`; 2 CTest entries (unit + in-process TLS broker) | KEEP; `mqtt_app_mock` is a local, smaller double than the platform one (C-30) |
 | `tests/network_manager/` | `CMakeLists.txt`, `concurrency/CMakeLists.txt`, `concurrency/concurrency_first_use_test.c`, `network_manager_test.c` (1278), `config/hq_config.h`, `lamp_control_mock.c/.h`, `osal_test_support.c/.h`, `wifi_mgmt_mock.c/.h` | CI host projects `network_manager` and `network_manager/concurrency`; 1 CTest entry each | KEEP |
@@ -169,8 +194,8 @@ table.
 
 | Path | Role / users | Decision |
 | --- | --- | --- |
-| `scripts/thingsboard/README.md` | Harness manual for the whole directory; documents every script below | KEEP; REFACTOR (C-36) |
-| `scripts/thingsboard/thingsboard_client.py` | REST + device HTTP/MQTT client library; imported by `provision_test_device.py`, `generate_lamp_payload.py`, `reset_provisioned_lamp.py`, `ota_deploy.py`, the claim scripts and `tests/thingsboard/test_functional.py` | KEEP; shared library (C-37) |
+| `scripts/thingsboard/README.md` | Harness manual for the whole directory; documents every script below. Lines 4 and 6 cite a missing production plan and an out-of-repository `Server-side-api` | REFACTOR (C-36; task `TASK-405`) |
+| `scripts/thingsboard/thingsboard_client.py` | REST + device HTTP/MQTT client library; imported by `provision_test_device.py`, `generate_lamp_payload.py`, `reset_provisioned_lamp.py`, `ota_deploy.py`, the claim scripts and `tests/thingsboard/test_functional.py`. Its module docstring (line 6) cites the out-of-repository `Server-side-api` | KEEP as a library (C-37); docstring REFACTOR (C-55; task `TASK-406`) |
 | `scripts/thingsboard/provision_test_device.py` | Ensures a test device and its token file; used by `tests/thingsboard/test_functional.py` and the README | KEEP (C-37) |
 | `scripts/thingsboard/provision_lamp.sh` | Builds the LittleFS storage image and flashes it; calls `generate_lamp_payload.py`; sources `device/device_credentials.sh` | KEEP; protected provisioning (C-38) |
 | `scripts/thingsboard/generate_lamp_payload.py` | Writes `/config/device.json` (schema 1, `thingsboard_name`), `/config/mqtt.json`, `/config/manufacturing.json`, `/config/identity.json`, `/config/provisioning.json` into the storage image | KEEP; schema change is L4 (C-39) |
@@ -178,8 +203,8 @@ table.
 | `scripts/thingsboard/ota_deploy.py` | Deploys a firmware file to a device through the ThingsBoard REST API | KEEP; protected OTA (C-41) |
 | `scripts/thingsboard/claim_customer.sh` (648) | ThingsBoard PE claiming, customer side | KEEP; protected claiming (C-42) |
 | `scripts/thingsboard/claim_handover.sh` (393) | ThingsBoard PE claiming, tenant side; calls `claim_customer.sh` | KEEP; protected claiming (C-42) |
-| `scripts/manufacturing/.gitkeep` | Empty placeholder from the initial commit; nothing references `scripts/manufacturing` | candidate **C-43** |
-| `scripts/server/.gitkeep` | Empty placeholder from the initial commit; nothing references `scripts/server` (the real server scripts live in `server/scripts/`) | candidate **C-44** |
+| `scripts/manufacturing/.gitkeep` | Empty placeholder from the initial commit; nothing references `scripts/manufacturing` | candidate **C-43** - **DEFER**, kept in place (product-owner decision, §5.1) |
+| `scripts/server/.gitkeep` | Empty placeholder from the initial commit; nothing references `scripts/server` (the real server scripts live in `server/scripts/`) | candidate **C-44** - **DEFER**, kept in place (product-owner decision, §5.1) |
 
 ### 2.7 `server/` (13)
 
@@ -188,8 +213,8 @@ table.
 | `server/compose.yml` | Pinned ThingsBoard 4.3.1.3 / PostgreSQL 18.6 / Caddy 2.9.1 stack | KEEP; dev environment (C-45) |
 | `server/Caddyfile` | HTTPS 443 -> ThingsBoard 9090 reverse proxy | KEEP (C-45) |
 | `server/.env.example` | Non-secret environment template | KEEP (C-45) |
-| `server/README.md` | 352-line stack manual | KEEP (C-45) |
-| `server/PKI.md` | 358-line development-CA and production-custody procedure; cites all `server/scripts/*` | KEEP; security documentation (C-46) |
+| `server/README.md` | 352-line stack manual; its `See also` block (line 348) cites the missing production plan | KEEP (C-45); link REFACTOR (C-56; task `TASK-406`) |
+| `server/PKI.md` | 358-line development-CA and production-custody procedure; cites all `server/scripts/*`; its `See also` block (line 354) cites the missing production plan | KEEP; security documentation (C-46); link REFACTOR (C-56; task `TASK-406`) |
 | `server/scripts/dev_pki_config.sh` | Shared PKI configuration sourced by the other PKI scripts | KEEP (C-46) |
 | `server/scripts/gen_dev_ca.sh`, `gen_server_csr.sh`, `gen_server_cert.sh` | Root CA, server key + CSR, CSR signing | KEEP (C-46) |
 | `server/scripts/gen_dev_tls.sh` | One-shot orchestrator; sources `dev_pki_config.sh`, calls the three above, prints the `check_endpoints.py` hint | KEEP (C-46) |
@@ -197,7 +222,7 @@ table.
 | `server/scripts/check_endpoints.py` | Credential-free HTTPS 443 and MQTT-TLS 8883 probe | KEEP (C-46) |
 | `server/scripts/test_pki.py` | 6-test `unittest` suite over the PKI scripts; **run in CI** ("Run development PKI tests") | KEEP (C-46) |
 
-### 2.8 `docs/` (5)
+### 2.8 `docs/` (6)
 
 | Path | Role / users | Decision |
 | --- | --- | --- |
@@ -206,6 +231,10 @@ table.
 | `docs/PRODUCTION_SECURITY.md` | 58-line production-line security design (Secure Boot v2, flash encryption, key custody); **no inbound reference** from any tracked file | candidate **C-48** |
 | `docs/THINGSBOARD_CLAIMING_E2E_TEST.md` | 595-line PE claiming scenario; its status block states **NOT PASSED on PE** | KEEP; protected claiming evidence (C-49) |
 | `docs/AI_ARCHITECT_PROMPT_THINGSBOARD_CUSTOMER_CLAIMING.md` | 152-line Polish-language prompt for an AI architect; cites `platform/hq_platform/src/thingsboard/tb_claim.c` (old path) | candidate **C-50** |
+| `docs/CLEANUP_INVENTORY.md` | This document; the L0A evidence of record, updated in TASK-402 | KEEP |
+
+`docs/` holds 6 tracked files at TASK-402 (5 pre-existing plus this inventory);
+TASK-401 counted 5 because the inventory did not exist yet. See §1.3.
 
 ### 2.9 `device/` (1)
 
@@ -238,57 +267,70 @@ L0B without bumping the submodule or changing the platform.
 * **Content**: "ESP-IDF automatically loads Kconfig.projbuild from the project
   root and from component directories. Product options live in
   `main/Kconfig.projbuild`."
-* **References / users**: none. No file sources or includes it; no document
-  cites the root copy (`grep -rn 'Kconfig.projbuild'` over tracked non-platform
-  files returns only `main/Kconfig.projbuild` references and the plan's own
-  text, which names `main/`).
-* **Evidence**: ESP-IDF collects `Kconfig.projbuild` **per component**
-  (`tools/cmake/kconfig.cmake` `__kconfig_component_init`:
-  `file(GLOB kconfig "${component_dir}/Kconfig.projbuild")`). The generated
-  `build/kconfigs_projbuild.in` in this worktree lists six sources and the only
-  project one is `.../hq_led_lamp/main/Kconfig.projbuild`; the root file is
-  **absent** (`grep -c 'hq_led_lamp/Kconfig.projbuild' build/kconfigs_projbuild.in`
-  -> `0`). The project root is not a component, so the file is never parsed.
-  Its claim is also factually wrong for the root directory.
+* **References / users**: none. Nothing sources or includes it. `TASK-402`
+  correction: a `grep -rn 'Kconfig.projbuild'` over tracked non-platform files
+  is **not** clean - it returns the file itself, three `main/Kconfig.projbuild`
+  references in `FIRMWARE_PRODUCTION_READINESS_PLAN.md` (215, 267, 351), two
+  comments in `tests/network_manager{,/concurrency}/CMakeLists.txt` (62, 54)
+  and the migration plan. **Every one of those names `main/Kconfig.projbuild`,
+  not the root copy**, so the conclusion holds, but the check must be stated
+  accurately: the evidence that matters is the generated Kconfig tree, not the
+  grep.
+* **Evidence**: ESP-IDF builds its Kconfig tree from `__ROOT_KCONFIG`, which
+  `__kconfig_init` sets to `${IDF_PATH}/Kconfig` (`tools/cmake/kconfig.cmake`
+  line 6), and then appends one `Kconfig.projbuild` **per component**
+  (`__kconfig_component_init`: `file(GLOB kconfig "${component_dir}/Kconfig.projbuild")`).
+  The project root is not a component, so a root `Kconfig.projbuild` is never
+  sourced. The generated `build/kconfigs_projbuild.in` in this worktree lists
+  six sources and the only project one is
+  `.../hq_led_lamp/main/Kconfig.projbuild`; the root file is **absent**
+  (`grep -c 'hq_led_lamp/Kconfig.projbuild' build/kconfigs_projbuild.in`
+  -> `0`). The file's own first sentence ("ESP-IDF automatically loads
+  Kconfig.projbuild from the project root") therefore does not hold for this
+  project, which is why the file misleads a contributor who edits it expecting
+  an effect.
 * **Risk**: none to build or runtime; the file has no effect today. The only
   risk is removing a file a future contributor expects to be a hook.
 * **Required validation**: `idf.py fullclean && idf.py build` for `esp32`
   produces the same `Components:` list and the same `build/kconfigs_projbuild.in`
-  content (six sources, `main/Kconfig.projbuild` present); all `CONFIG_KLC_*`
-  symbols still appear in `build/config/sdkconfig.h`.
+  content (six sources, `main/Kconfig.projbuild` present); the count of
+  `#define CONFIG_KLC_` lines in `build/config/sdkconfig.h` is identical before
+  and after.
 * **Actionable before migration**: **yes**.
 * **Decision**: REMOVE. Classification is evidence-backed: the file is not
-  parsed by the build and states an incorrect rule. If a root-level product
-  menu is ever wanted, the correct home remains `main/Kconfig.projbuild`.
+  sourced by the build and its stated rule does not hold for the project root.
+  If a root-level product menu is ever wanted, the correct home remains
+  `main/Kconfig.projbuild`. **TASK-402 confirmed** the decision and the
+  evidence; the action is `TASK-403` in the external follow-up file.
 
-### C-25 / C-35 / C-43 / C-44 - placeholder `.gitkeep` files: REMOVE
+### C-25 / C-35 - placeholder `.gitkeep` files: REMOVE (split in TASK-402)
 
-* **Paths**: `components/.gitkeep`, `tests/.gitkeep`,
-  `scripts/manufacturing/.gitkeep`, `scripts/server/.gitkeep` (all 0 bytes).
-* **References / users**: none. `grep -rn 'scripts/manufacturing\|scripts/server'`
-  over tracked non-platform files returns nothing. `README.md:106` describes
-  `scripts/` as "Manufacturing and server helper scripts", but the scripts it
-  refers to live in `scripts/thingsboard/` and `server/scripts/`.
-* **Evidence**: all four were added in the initial commit (`01ab9ac`) to keep
-  empty directories. `components/` now holds 12 real components and `tests/` 13
-  subdirectories, so those two placeholders are obsolete. `scripts/manufacturing/`
-  and `scripts/server/` are still empty on disk and are not used by any script,
-  CI step, test or document; the real server tooling is `server/scripts/`.
-* **Risk**: low for `components/` and `tests/`. For `scripts/manufacturing/`
-  and `scripts/server/` the risk is that a manufacturing or server helper is
-  planned but not yet written; removing the placeholder does not remove a
-  directory that git tracks (git tracks no empty directories), so a future
-  contributor simply re-creates the directory with the first real file.
-* **Required validation**: `idf.py build` unchanged; every host project still
-  configures/builds; `git ls-files` no longer lists the four paths and no
-  remaining file references them.
+* **Paths**: `components/.gitkeep` and `tests/.gitkeep` (both 0 bytes).
+  Formerly grouped with `scripts/manufacturing/.gitkeep` and
+  `scripts/server/.gitkeep`; see the split below.
+* **References / users**: none. Nothing references either file, and
+  `git grep -n 'gitkeep'` over tracked files returns only the four `.gitkeep`
+  paths themselves.
+* **Evidence**: both were added in the initial commit (`01ab9ac`) to keep empty
+  directories. `components/` now holds 12 real components and `tests/` 13
+  subdirectories, so the placeholders have nothing left to hold.
+* **Risk**: none. Git does not track empty directories, so removing the file
+  cannot remove a directory that contains tracked content. Neither path is in a
+  build, test, CI or documentation reference.
+* **Required validation**: `idf.py fullclean && idf.py build` unchanged (same 12
+  product components in `-- Components:`); all 12 host projects still
+  configure/build/pass with 15 CTest entries; `git ls-files | grep -c gitkeep`
+  -> `2`.
 * **Actionable before migration**: **yes**.
-* **Decision**: REMOVE all four. `components/.gitkeep` and `tests/.gitkeep` are
-  unambiguously obsolete. `scripts/manufacturing/.gitkeep` and
-  `scripts/server/.gitkeep` are also REMOVE, but see **C-43/C-44 DEFER note**
-  in section 5.1: whether a manufacturing script is still planned is a product
-  decision owned by the maintainer, so the placeholder removal must not be read
-  as "manufacturing tooling is cancelled".
+* **Decision**: **REMOVE** both. `TASK-402` narrowed the group: the original
+  entry classified all four placeholders as REMOVE while simultaneously
+  deferring the manufacturing/server *intent* to §5.1, which is contradictory -
+  an item cannot be both actionable now and deferred. The split is therefore:
+  `components/.gitkeep` + `tests/.gitkeep` are **REMOVE now** (`TASK-404` in the
+  external follow-up file), while `scripts/manufacturing/.gitkeep` and
+  `scripts/server/.gitkeep` are **DEFER** and are **not** removed
+  (`C-43`/`C-44`, §5.1). The empty `.gitkeep` removal must never be read as
+  "manufacturing tooling is cancelled".
 
 ### C-54 - `.github/skills/thingsboard-feature-implementation/` path claims: REFACTOR
 
@@ -334,15 +376,29 @@ L0B without bumping the submodule or changing the platform.
   `FIRMWARE_PRODUCTION_READINESS_PLAN.md` stage 8.
 * **Risk**: low - a reader following the pointer finds nothing. No security
   behaviour depends on the file.
-* **Required validation**: the replacement target exists and covers §3.2/§22
-  content; `grep -rn 'KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN'` over tracked
-  non-platform files returns nothing after the change (both `SECURITY.md` and
-  `scripts/thingsboard/README.md` must be fixed together).
+* **Required validation**: the replacement target exists and covers the
+  plaintext-credential/flash-encryption constraint; **`TASK-402` correction -
+  the grep must be scoped per file.** The original criterion
+  (`grep -rn 'KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN'` over tracked non-platform
+  files returns nothing) is unsatisfiable: `FIRMWARE_PRODUCTION_READINESS_PLAN.md:3`
+  names the same missing document deliberately, as provenance ("This plan comes
+  from comparing `KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN.md` with the current
+  code"), and that mention must stay. There are in fact **five** dangling sites,
+  not two, so the criterion becomes:
+  `git grep -n 'KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN' -- SECURITY.md
+  scripts/thingsboard/README.md scripts/thingsboard/thingsboard_client.py
+  server/README.md server/PKI.md` -> no hits, with
+  `FIRMWARE_PRODUCTION_READINESS_PLAN.md:3` intentionally left as the only
+  remaining repository-wide match.
 * **Actionable before migration**: **yes** (documentation-only edit against
   files that L1 does not move).
-* **Decision**: REFACTOR - repoint both references at
+* **Decision**: REFACTOR - repoint the references at
   `FIRMWARE_PRODUCTION_READINESS_PLAN.md` (stage 8) and/or
   `docs/PRODUCTION_SECURITY.md`. Do not invent a new plan document.
+  `TASK-402` confirmed the decision and split the work into `TASK-405`
+  (`SECURITY.md` + `scripts/thingsboard/README.md`) and `TASK-406`
+  (`thingsboard_client.py` + `server/README.md` + `server/PKI.md`, see `C-55`
+  and `C-56`) in the external follow-up file.
 
 ### C-36 - `scripts/thingsboard/README.md` stale pointers: REFACTOR
 
@@ -356,10 +412,17 @@ L0B without bumping the submodule or changing the platform.
   repository, so the relative path is wrong from any clone.)
 * **Risk**: low - documentation only.
 * **Required validation**: the edited references resolve inside the repository
-  or are removed; `grep -rn 'Server-side-api'` over tracked files returns
-  nothing.
+  or are removed. **`TASK-402` correction**: the original criterion
+  (`grep -rn 'Server-side-api'` over tracked files returns nothing) can only be
+  met if `scripts/thingsboard/thingsboard_client.py:6` is fixed in the same
+  pass - the original entry did not notice that second site. The scoped
+  criterion is `git grep -n 'Server-side-api'` over tracked files returns
+  nothing, with both files touched.
 * **Actionable before migration**: **yes**.
-* **Decision**: REFACTOR together with C-08.
+* **Decision**: REFACTOR. `TASK-402` confirmed and split it: the
+  `scripts/thingsboard/README.md` half is `TASK-405`; the
+  `thingsboard_client.py` half is `TASK-406`, because it was not in the original
+  candidate's path list (recorded as `C-55`).
 
 ### C-07 - `README.md` platform pin, structure and MR references: REFACTOR (partly DEFER)
 
@@ -375,43 +438,66 @@ L0B without bumping the submodule or changing the platform.
   the README**, per the task constraints.
 * **Other stale content found**: the "Repository structure" block says
   "`components/` Product domain components (added in later MRs)" although 12
-  components exist; the "Targets" table labels S3/C6 "Planned (MR 023)" although
-  `sdkconfig.defaults.esp32s3`/`.esp32c6` and the board choice exist and both
-  targets configure and build (section 7.3); the provisioning section promises
-  "`Bimbrownik:<MAC>`" once a product AP identity is wired, while the default
-  build actually advertises `wifi_provisioning` because `KLC_WIFI_AP_NAME` is
+  components exist (line 103); it says `scripts/` holds "Manufacturing and
+  server helper scripts" although the real helpers are `scripts/thingsboard/`
+  and `server/scripts/` and `scripts/manufacturing/`+`scripts/server/` are empty
+  placeholders (line 106); the "Targets" table labels S3/C6 "Planned (MR 023)"
+  although `sdkconfig.defaults.esp32s3`/`.esp32c6` and the board choice exist
+  and the S3 configures **and builds** (section 7.3, while the C6 only
+  configures); the provisioning section (lines 53-57) describes
+  "`Bimbrownik:<MAC>`" as the documented demo identity while the default build
+  actually advertises `wifi_provisioning:<MAC>` because `KLC_WIFI_AP_NAME` is
   unset in `CMakeLists.txt`.
 * **Risk**: low for documentation; the pin statement is the one that actively
   misleads. Changing the pin text **before** L1 would create a second mismatch,
   so it must be done in the same commit as the bump.
 * **Required validation**: after L1, `git submodule status` and the README state
-  the same commit (plan §6 item 10).
+  the same commit (plan §6 item 10). For the L0B half: `git diff -U0 README.md`
+  contains no line mentioning `e2a6d1b` or `bd8f26f`, and every path named in
+  the revised structure block resolves in `git ls-files`.
 * **Actionable before migration**: **no for the pin line** (belongs to L1);
   **yes for the structure/targets/provisioning-identity wording**, which does
   not depend on the submodule revision.
 * **Decision**: REFACTOR split - the pin line is DEFER to L1 (owner:
-  migration implementer); the descriptive corrections are actionable in L0B.
+  migration implementer); the descriptive corrections are actionable in L0B as
+  `TASK-408` in the external follow-up file. `TASK-402` confirmed this split and
+  kept the pin line out of the cleanup task. Note that `TASK-408` depends on
+  `TASK-403` and `TASK-404` because it rewrites the same structure block that
+  those removals change.
 
 ### C-11 - `.gitignore` test-build coverage: REFACTOR
 
-* **Path**: `.gitignore`.
+* **Path**: `.gitignore` lines 4-7.
 * **Evidence**: the file ignores `/build*/` at the root and four explicit
   `tests/<project>/build/` paths (`mqtt_cfg`, `tb_application`, `app_state`,
-  `wifi_provisioning_manager`). `git check-ignore` reports
-  `tests/lamp_control/build/x.o`, `tests/app_config/build/x.o`,
-  `tests/lamp_fs/build/x.o`, `tests/ota_manager/build/x.o`,
-  `tests/factory_reset/build/x.o` and `tests/device_identity/build/x.o` as
-  **not ignored**, so a developer who follows the documented per-project
-  `cmake -B build` recipe for those projects leaves untracked build output.
-  The CI workflow avoids this by building into `build/host-tests/<project>`.
+  `wifi_provisioning_manager`). **`TASK-402` correction - the original entry
+  under-counted the gap.** `git check-ignore` reports **8** of the 12 CI
+  projects as **not ignored**, not 6:
+  `tests/{lamp_control,app_config,lamp_fs,ota_manager,factory_reset,device_identity,network_manager}/build/x.o`
+  plus the nested project
+  `tests/network_manager/concurrency/build/x.o`. The original list omitted
+  `network_manager` and `network_manager/concurrency`. A developer who follows
+  the documented per-project `cmake -B build` recipe for any of those eight
+  leaves untracked build output. The CI workflow avoids this by building into
+  `build/host-tests/<project>`.
 * **Risk**: low - a dirty worktree risk only; the audit's own builds used
-  `/tmp`, which is why the worktree stayed clean.
+  `/tmp`, which is why the worktree stayed clean. One real hazard to guard
+  against: a broad `tests/**/build/`-style rule must not shadow
+  `tests/*/config/hq_config.h` (six such stubs are tracked and required) - any
+  new pattern must be proven with `git check-ignore` before it lands.
 * **Required validation**: `git check-ignore -q tests/<project>/build/x.o` is
-  true for all 12 projects; `git status --porcelain -uall` stays empty after
-  building one project in-tree per the README recipe.
+  true for **all 12** projects including `tests/network_manager/concurrency/`;
+  `git check-ignore -q tests/app_config/config/hq_config.h` is **false**;
+  `git check-ignore -q build/x.bin` is still true; `git status --porcelain
+  -uall` shows only the `.gitignore` edit after building one project in-tree per
+  the README recipe.
 * **Actionable before migration**: **yes**.
 * **Decision**: REFACTOR - replace the four explicit entries with one pattern
   that covers every host test project. Keep the existing root `/build*/` rule.
+  `TASK-402` verified in a throwaway repository that `/tests/**/build/` covers
+  all 12 projects including the nested one, and that it does **not** match
+  `tests/*/config/hq_config.h`; the action is `TASK-407` in the external
+  follow-up file.
 
 ### C-31 - `tests/tb_application` dependency on the platform test tree: REFACTOR (narrow)
 
@@ -454,20 +540,113 @@ L0B without bumping the submodule or changing the platform.
 * **Paths**: `unity.c` (2848), `unity.h` (710), `unity_internals.h` (1340),
   `UNITY_LICENSE.txt`.
 * **Evidence**: Unity 2.7.2 (`UNITY_VERSION_MAJOR 2`, `_MINOR 7`, `_BUILD 2`).
-  Eleven of the twelve host projects set `UNITY_DIR` to this directory
-  (`tests/{app_config,app_state,device_identity,mqtt_cfg,network_manager,
-  network_manager/concurrency,ota_manager,tb_application,
-  wifi_provisioning_manager,lamp_fs,factory_reset}`); only `lamp_control`
-  itself references it as `CMAKE_CURRENT_LIST_DIR}/unity`. The platform also
-  vendors Unity (`platform/hq_platform/tests/unity/`), but the host projects do
-  not run the platform configure step and must stay self-contained.
+  Eleven of the twelve host projects point at this directory -
+  `tests/{app_config,device_identity,mqtt_cfg,ota_manager,tb_application,
+  wifi_provisioning_manager}` via `UNITY_DIR`,
+  `tests/{app_state,lamp_fs,network_manager}` via `LAMP_CONTROL_UNITY_DIR`,
+  `tests/network_manager/concurrency` via `../../lamp_control/unity`, and
+  `tests/factory_reset` via a literal `../lamp_control/unity` - while
+  `lamp_control` itself uses `${CMAKE_CURRENT_LIST_DIR}/unity`. **`TASK-402`
+  correction**: the original entry said all eleven "set `UNITY_DIR`", which is
+  only true for six; the directory is shared by all twelve either way. The
+  platform also vendors Unity (`platform/hq_platform/tests/unity/`), but the
+  host projects do not run the platform configure step and must stay
+  self-contained.
 * **Risk of removal**: all 12 host projects stop building; CI host job fails.
 * **Required validation**: all 12 projects configure/build/pass.
 * **Decision**: KEEP, with a REFACTOR note: the directory sits under
   `tests/lamp_control/` but is shared by the whole suite, which is misleading.
-  Moving it to `tests/unity/` would touch 11 CMake files; the plan's L2 already
-  rewrites those files, so the move is best evaluated there (owner: migration
-  implementer). Do not move it in L0B for a cosmetic gain.
+  Moving it to `tests/unity/` would touch **12** test `CMakeLists.txt` files
+  (11 consumers plus `lamp_control`'s own); the plan's L2 already rewrites those
+  files, so the move is best evaluated there (owner: migration implementer).
+  Do not move it in L0B for a cosmetic gain - this stays **DEFER to L2** and is
+  deliberately **not** a `TASK-40x` cleanup task.
+
+**Candidates added by the TASK-402 review.** `C-55`, `C-56` and `C-57` were
+not in the TASK-401 inventory. `C-55` and `C-56` are dangling references to
+files that do not exist in the repository (documentation-only, actionable
+before migration); `C-57` is a secrets-ignore rule that must be kept.
+
+### C-55 - `scripts/thingsboard/thingsboard_client.py` dangling `Server-side-api`: REFACTOR
+
+* **Path**: `scripts/thingsboard/thingsboard_client.py` line 6, module
+  docstring: ``See `../../Server-side-api` for the endpoint reference.``
+* **References / users**: the module is the shared REST/HTTP client imported by
+  `provision_test_device.py`, `generate_lamp_payload.py`,
+  `reset_provisioned_lamp.py`, `ota_deploy.py`, the claim scripts and
+  `tests/thingsboard/test_functional.py`. The *docstring* is read by humans
+  only; the import surface is unaffected.
+* **Evidence**: `Server-side-api` is a file in the parent workspace
+  (`/home/dima/projects/hq_workspace/Server-side-api`), outside the repository,
+  so `../../Server-side-api` resolves nowhere in any clone. TASK-401 recorded
+  this file as a plain `KEEP` under `C-37` and only noticed the identical
+  reference in `scripts/thingsboard/README.md` (`C-36`).
+* **Risk**: low - documentation only, no import or runtime path changes.
+* **Required validation**: `git grep -n 'Server-side-api'` over tracked files
+  returns nothing; `python3 -m py_compile
+  scripts/thingsboard/thingsboard_client.py` exits 0; the module's classes and
+  functions are unchanged.
+* **Actionable before migration**: **yes**.
+* **Decision**: REFACTOR - repoint at the public
+  `https://thingsboard.io/docs/reference/http-api/` reference already used at
+  line 9 of the same docstring, or delete the pointer. Executed as `TASK-406`.
+
+### C-56 - `server/README.md` and `server/PKI.md` dangling plan links: REFACTOR
+
+* **Paths**: `server/README.md` line 348
+  (``- `../KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN.md` - section 9 (TLS/LAN plan), section 16.1 (REST functional tests).``)
+  and `server/PKI.md` line 354
+  (``- `../KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN.md` §9 - TLS/LAN plan and certificate strategy.``).
+* **References / users**: the "See also" blocks of the two `server/` operations
+  documents. `server/README.md` is the stack manual; `server/PKI.md` is the
+  development-CA and production-custody procedure (protected security
+  documentation).
+* **Evidence**: the cited file does not exist in the repository
+  (`git grep -n 'KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN'` -> no `git ls-files`
+  match), so both links are broken. TASK-401 recorded the `server/` "See also"
+  blocks as plain `KEEP` (`C-45`/`C-46`) without checking the targets, although
+  it did record the same dangling name for `SECURITY.md` (`C-08`) and
+  `scripts/thingsboard/README.md` (`C-36`).
+* **Risk**: low - documentation only. The real risk is scope creep: these
+  files carry security procedures, so an edit must not restructure or shorten
+  the procedure itself.
+* **Required validation**: `git grep -n
+  'KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN' -- server/` returns nothing; both
+  files still document every procedure they documented before; the "See also"
+  lists keep the same number of substantive entries; `python3
+  server/scripts/test_pki.py` still passes.
+* **Actionable before migration**: **yes** - the target documents
+  (`server/PKI.md` itself, `docs/PRODUCTION_SECURITY.md`,
+  `FIRMWARE_PRODUCTION_READINESS_PLAN.md`) all exist at the current pin and are
+  not moved by L1.
+* **Decision**: REFACTOR - repoint or drop the clause. Executed as `TASK-406`
+  together with `C-55`.
+
+### C-57 - `.gitignore` `/caredentials/**` rule: KEEP
+
+* **Path**: `.gitignore` line 52.
+* **References / users**: the rule protects a local-only secrets directory read
+  by `FIRMWARE_PRODUCTION_READINESS_PLAN.md` (61, 71, 78),
+  `TESTING.md` (23-27, 248, 265, 289, 396),
+  `scripts/thingsboard/README.md:62`,
+  `scripts/thingsboard/ota_deploy.py` (17, 39) and
+  `tests/ota/on_target_ota_check.py:19`.
+* **Evidence**: the directory does not exist in this worktree, so nothing is
+  actually ignored by the rule today, and `git status --ignored` does not list
+  it. The rule is nonetheless live and load-bearing: six tracked files read
+  `caredentials/thingboard_token` or `caredentials/device_env.sh`, and
+  `TESTING.md:396` states the directory holds Wi-Fi and bootstrap secrets and
+  must remain local-only.
+* **Risk of removal**: a developer following the documented recipes would
+  create the directory in-tree and `git add` a tenant API key and Wi-Fi
+  credentials. That is a secret-disclosure risk, not a tidiness issue.
+* **Required validation**: none needed - no change is proposed.
+* **Actionable before migration**: no, and it must not become one.
+* **Decision**: **KEEP**. Recorded explicitly because `TASK-401` listed the
+  ignore file under a REFACTOR candidate (`C-11`) without distinguishing this
+  security rule from the test-build coverage rules; `C-11`/`TASK-407` may add a
+  test-build pattern but must not touch line 52. TASK-402 deliberately did
+  **not** open, list or copy anything under `caredentials/`.
 
 ---
 
@@ -655,15 +834,19 @@ a cleanup can be applied and verified. None of them is actionable in L0B.
 
 ### C-28 - `main/Kconfig.projbuild` symbol inventory: KEEP (two DEFER sub-items)
 
-* **Evidence**: 31 `KLC_*` symbols are declared. Cross-referencing consumers in
-  `main`, `components`, `cmake`, `tests` and the defaults files shows every
-  symbol has at least a definition plus one consumer, except
-  `KLC_LAMP_TYPE_PWM`, which has **no** `CONFIG_KLC_LAMP_TYPE_PWM` reference
-  anywhere (the RGB alternative has 29 hits, the PWM symbol is the `choice`
-  fallback and is never tested by name). `KLC_LED_PWM_GPIO` has 6 references,
-  `KLC_THINGSBOARD_PROVISION_TIMEOUT_MS` one (`main/app_main.c:1016`),
-  `KLC_WIFI_DEFAULT_MODE_CLIENT` two (`network_manager.c` and the `#error`
-  guard), and every OTA symbol at least one (`main/app_main.c`).
+* **Evidence**: 31 `KLC_*` symbols are declared (`grep -cE '^\s*config KLC_'
+  main/Kconfig.projbuild` -> `31`). Cross-referencing consumers in `main`,
+  `components`, `cmake`, `tests` and the defaults files shows every symbol has
+  at least a definition plus one consumer, except `KLC_LAMP_TYPE_PWM`, which has
+  **no** `CONFIG_KLC_LAMP_TYPE_PWM` reference anywhere
+  (`grep -rn CONFIG_KLC_LAMP_TYPE_PWM main components cmake tests
+  sdkconfig.defaults*` -> `0` hits). **`TASK-402` correction**: the RGB
+  alternative has **26** hits across those paths (`grep -rn
+  CONFIG_KLC_LAMP_TYPE_RGB ...` -> `26`), not the 29 the original entry stated.
+  `KLC_LED_PWM_GPIO` has 6 references, `KLC_THINGSBOARD_PROVISION_TIMEOUT_MS`
+  one (`main/app_main.c:1016`), `KLC_WIFI_DEFAULT_MODE_CLIENT` two in
+  `components/network_manager/network_manager.c` (line 17 and the `#error` guard
+  at line 55), and every OTA symbol at least one (`main/app_main.c`).
 * **Risk**: removing `KLC_LAMP_TYPE_PWM` would break the `choice` (a Kconfig
   `choice` needs all its members) and the non-RGB build path.
 * **Required validation**: a non-RGB (`KLC_LAMP_TYPE_PWM`) configure+build must
@@ -726,25 +909,35 @@ is deleted or rewritten.
 
 ### 5.1 C-43 / C-44 - are manufacturing and server helpers still planned?
 
-* **Paths**: `scripts/manufacturing/` (empty), `scripts/server/` (empty).
+* **Paths**: `scripts/manufacturing/.gitkeep` and `scripts/server/.gitkeep`
+  (both 0 bytes; the containing directories are empty).
 * **What is established**: nothing in the repository references either
-  directory; `README.md:106` advertises `scripts/` as "Manufacturing and server
-  helper scripts", and the actual server helpers live in `server/scripts/`.
-  Both placeholders date from the initial commit.
+  directory (`git grep -n 'scripts/manufacturing\|scripts/server'` over tracked
+  files -> no hits). `README.md:106` advertises `scripts/` as "Manufacturing and
+  server helper scripts", and the actual server helpers live in
+  `server/scripts/` (8 files). Both placeholders date from the initial commit
+  `01ab9ac`.
 * **Open question**: is a manufacturing-line script (provisioning at scale,
   credential injection, test-fixture programming) still planned under
   `scripts/manufacturing/`, and is `scripts/server/` meant to hold anything
   distinct from `server/scripts/`? If yes, the placeholder should stay and the
-  README should say what belongs there; if no, both directories and the README
-  line should go.
+  README should say what belongs there; if no, both placeholders and the README
+  line could go.
 * **Owner**: product maintainer (`CODEOWNERS`: `@szevczenko`).
 * **Required validation before removal**: the maintainer confirms no
   manufacturing or server tooling is pending; `README.md:106` is updated in the
   same change so the structure block does not promise a directory that no longer
-  exists.
-* **Interim decision**: DEFER for the *intent*; the empty `.gitkeep` files
-  themselves are REMOVE-safe (git does not track empty directories) and are
-  listed under C-25/C-35/C-43/C-44 in section 3.
+  exists; the ESP build and the 12-project host matrix stay green (they are
+  unaffected, which proves the placeholder has no consumer).
+* **Decision**: **DEFER**. `TASK-402` changed this from the earlier
+  "REMOVE + DEFER on intent" wording, which was self-contradictory. Both files
+  stay in the repository, and they are **not** part of `TASK-404`. The
+  distinction is deliberate: `components/.gitkeep` and `tests/.gitkeep`
+  (`C-25`/`C-35`) hold nothing and guard no open question, so they are removed
+  now; these two placeholders stand for an unresolved product decision, so they
+  stay until `@szevczenko` answers. `TASK-408` may correct the `README.md:106`
+  description to match what exists today, but it must not delete these
+  placeholders.
 
 ### 5.2 C-05 - S3/C6 board profiles are placeholders with an inconsistent lamp type
 
@@ -894,70 +1087,92 @@ is deleted or rewritten.
 
 ## 6. Summary of decisions
 
-| ID | Path(s) | Class | Before migration? | Stage |
-| --- | --- | --- | --- | --- |
-| C-01 | `CMakeLists.txt` | REFACTOR | no | L1 |
-| C-02 | `Kconfig.projbuild` (root) | **REMOVE** | **yes** | L0B |
-| C-03 | `partitions.csv` | KEEP (protected) | - | - |
-| C-04 | `sdkconfig.defaults*` legacy provisioning symbols | REFACTOR | no | L1 |
-| C-05 | `sdkconfig.defaults.esp32{s3,c6}` lamp type | DEFER | no | hardware decision |
-| C-06 | `version.txt` | KEEP (live build input) | - | - |
-| C-07 | `README.md` | REFACTOR (pin line DEFER to L1) | partly | L0B + L1 |
-| C-08 | `SECURITY.md` dangling plan reference | REFACTOR | **yes** | L0B |
-| C-09 | `TESTING.md` | KEEP | - | - |
-| C-10 | `FIRMWARE_PRODUCTION_READINESS_PLAN.md` | KEEP | - | L7 text pass |
-| C-11 | `.gitignore` test-build coverage | REFACTOR | **yes** | L0B |
-| C-12 | `cmake/klc_validate.cmake` comment path | REFACTOR (comments) | no | L1 |
-| C-13 | `app_config` schema 2 (`integration_id`) | REFACTOR | no | L4 |
-| C-14 | `app_state` `APP_OWNER_*` alias | REFACTOR | no | L3 |
-| C-15 | `device_identity` | KEEP | - | - |
-| C-16 | `factory_reset` | KEEP (protected recovery) | - | - |
-| C-17 | `lamp_control` | KEEP | - | - |
-| C-18 | `lamp_fs` | KEEP | - | - |
-| C-19 | `mqtt_cfg` component names | REFACTOR | no | L1/L3 |
-| C-20 | `network_manager` `hq_net` config | REFACTOR | no | L3 |
-| C-21 | `ota_manager` confirmation ownership | REFACTOR | no | L5 |
-| C-22 | `tb_application` / `hq_integration` | DEFER | no | L6 (optional) |
-| C-23 | `tb_provisioning` missing host test | DEFER (KEEP component) | no | owner decision |
-| C-24 | `wifi_provisioning_manager` | KEEP (protected provisioning) | - | - |
-| C-25 | `components/.gitkeep` | **REMOVE** | **yes** | L0B |
-| C-26 | `main/app_main.c` | KEEP (protected entry point) | - | L3/L4/L5 edits |
-| C-27 | `main/CMakeLists.txt` `REQUIRES` | REFACTOR | no | L1 |
-| C-28 | `main/Kconfig.projbuild` | KEEP (`KLC_LED_PWM_RESOLUTION_BITS` DEFER) | no | owner decision |
-| C-29 | `tests/lamp_control/unity/` | KEEP (shared vendored dep) | - | L2 move review |
-| C-30 | `tests/mqtt_cfg/mqtt_app_mock.*` | KEEP (distinct double) | - | - |
-| C-31 | `tests/tb_application` platform mock dep | REFACTOR (narrow) | no | L2 |
-| C-32 | `tests/wifi_provisioning_manager/*` | KEEP (protected provisioning) | - | - |
-| C-33 | `tests/ota/on_target_ota_check.py` | KEEP (protected OTA) | - | - |
-| C-34 | `tests/thingsboard/test_functional.py` | KEEP (external entry point) | - | - |
-| C-35 | `tests/.gitkeep` | **REMOVE** | **yes** | L0B |
-| C-36 | `scripts/thingsboard/README.md` stale pointers | REFACTOR | **yes** | L0B |
-| C-37 | `scripts/thingsboard/{thingsboard_client,provision_test_device}.py` | KEEP | - | - |
-| C-38 | `scripts/thingsboard/provision_lamp.sh` | KEEP (protected provisioning) | - | - |
-| C-39 | `scripts/thingsboard/generate_lamp_payload.py` | KEEP (schema change is L4) | - | L4 |
-| C-40 | `scripts/thingsboard/reset_provisioned_lamp.py` | KEEP (protected recovery) | - | - |
-| C-41 | `scripts/thingsboard/ota_deploy.py` | KEEP (protected OTA) | - | - |
-| C-42 | `scripts/thingsboard/claim_{customer,handover}.sh` | KEEP (protected claiming) | - | - |
-| C-43 | `scripts/manufacturing/.gitkeep` | **REMOVE** + DEFER on intent | yes / DEFER | L0B + owner |
-| C-44 | `scripts/server/.gitkeep` | **REMOVE** + DEFER on intent | yes / DEFER | L0B + owner |
-| C-45 | `server/{compose.yml,Caddyfile,.env.example,README.md}` | KEEP | - | - |
-| C-46 | `server/scripts/*` + `server/PKI.md` | KEEP (protected security) | - | - |
-| C-47 | `docs/THINGSBOARD_USER_MANUAL.md` | KEEP | - | L7 text pass |
-| C-48 | `docs/PRODUCTION_SECURITY.md` | DEFER | no | owner decision |
-| C-49 | `docs/THINGSBOARD_CLAIMING_E2E_TEST.md` | KEEP (protected claiming) | - | - |
-| C-50 | `docs/AI_ARCHITECT_PROMPT_...md` | DEFER (path fix L1/L2) | no | owner decision |
-| C-51 | `device/device_credentials.example.sh` | KEEP (provisioning entry point) | - | - |
-| C-52 | `.github/workflows/build.yml` | DEFER | no | L7 |
-| C-53 | `.github/agents/*.agent.md` | DEFER (KEEP as files) | no | L7 |
-| C-54 | `.github/skills/.../{SKILL.md,module-map.md}` | REFACTOR | partly | L2 |
+Every row below is the **final** decision after the `TASK-402` review. The
+"Task" column names the task in the external follow-up file
+(`/home/dima/projects/hq_workspace/tasks/hq_led_lamp-cleanup-tasks.md`); a `-`
+means no cleanup task, either because the item is `KEEP` or because it is
+deferred to a later migration stage or an owner decision.
+
+| ID | Path(s) | Class | Before migration? | Stage | Task |
+| --- | --- | --- | --- | --- | --- |
+| C-01 | `CMakeLists.txt` | REFACTOR | no | L1 | - |
+| C-02 | `Kconfig.projbuild` (root) | **REMOVE** | **yes** | L0B | TASK-403 |
+| C-03 | `partitions.csv` | KEEP (protected) | - | - | - |
+| C-04 | `sdkconfig.defaults*` legacy provisioning symbols | REFACTOR | no | L1 | - |
+| C-05 | `sdkconfig.defaults.esp32{s3,c6}` lamp type | DEFER | no | hardware decision | - |
+| C-06 | `version.txt` | KEEP (live build input) | - | - | - |
+| C-07 | `README.md` | REFACTOR (pin line DEFER to L1) | partly | L0B + L1 | TASK-408 |
+| C-08 | `SECURITY.md` dangling plan reference | REFACTOR | **yes** | L0B | TASK-405 |
+| C-09 | `TESTING.md` | KEEP | - | - | - |
+| C-10 | `FIRMWARE_PRODUCTION_READINESS_PLAN.md` | KEEP | - | L7 text pass | - |
+| C-11 | `.gitignore` test-build coverage | REFACTOR | **yes** | L0B | TASK-407 |
+| C-12 | `cmake/klc_validate.cmake` comment path | REFACTOR (comments) | no | L1 | - |
+| C-13 | `app_config` schema 2 (`integration_id`) | REFACTOR | no | L4 | - |
+| C-14 | `app_state` `APP_OWNER_*` alias | REFACTOR | no | L3 | - |
+| C-15 | `device_identity` | KEEP | - | - | - |
+| C-16 | `factory_reset` | KEEP (protected recovery) | - | - | - |
+| C-17 | `lamp_control` | KEEP | - | - | - |
+| C-18 | `lamp_fs` | KEEP | - | - | - |
+| C-19 | `mqtt_cfg` component names | REFACTOR | no | L1/L3 | - |
+| C-20 | `network_manager` `hq_net` config | REFACTOR | no | L3 | - |
+| C-21 | `ota_manager` confirmation ownership | REFACTOR | no | L5 | - |
+| C-22 | `tb_application` / `hq_integration` | DEFER | no | L6 (optional) | - |
+| C-23 | `tb_provisioning` missing host test | DEFER (KEEP component) | no | owner decision | - |
+| C-24 | `wifi_provisioning_manager` | KEEP (protected provisioning) | - | - | - |
+| C-25 | `components/.gitkeep` | **REMOVE** | **yes** | L0B | TASK-404 |
+| C-26 | `main/app_main.c` | KEEP (protected entry point) | - | L3/L4/L5 edits | - |
+| C-27 | `main/CMakeLists.txt` `REQUIRES` | REFACTOR | no | L1 | - |
+| C-28 | `main/Kconfig.projbuild` | KEEP (`KLC_LED_PWM_RESOLUTION_BITS` DEFER) | no | owner decision | - |
+| C-29 | `tests/lamp_control/unity/` | KEEP (shared vendored dep) | - | L2 move review | - |
+| C-30 | `tests/mqtt_cfg/mqtt_app_mock.*` | KEEP (distinct double) | - | - | - |
+| C-31 | `tests/tb_application` platform mock dep | REFACTOR (narrow) | no | L2 | - |
+| C-32 | `tests/wifi_provisioning_manager/*` | KEEP (protected provisioning) | - | - | - |
+| C-33 | `tests/ota/on_target_ota_check.py` | KEEP (protected OTA) | - | - | - |
+| C-34 | `tests/thingsboard/test_functional.py` | KEEP (external entry point) | - | - | - |
+| C-35 | `tests/.gitkeep` | **REMOVE** | **yes** | L0B | TASK-404 |
+| C-36 | `scripts/thingsboard/README.md` stale pointers | REFACTOR | **yes** | L0B | TASK-405 |
+| C-37 | `scripts/thingsboard/{thingsboard_client,provision_test_device}.py` | KEEP (`thingsboard_client.py` docstring REFACTOR) | **yes** | L0B | TASK-406 |
+| C-38 | `scripts/thingsboard/provision_lamp.sh` | KEEP (protected provisioning) | - | - | - |
+| C-39 | `scripts/thingsboard/generate_lamp_payload.py` | KEEP (schema change is L4) | - | L4 | - |
+| C-40 | `scripts/thingsboard/reset_provisioned_lamp.py` | KEEP (protected recovery) | - | - | - |
+| C-41 | `scripts/thingsboard/ota_deploy.py` | KEEP (protected OTA) | - | - | - |
+| C-42 | `scripts/thingsboard/claim_{customer,handover}.sh` | KEEP (protected claiming) | - | - | - |
+| C-43 | `scripts/manufacturing/.gitkeep` | **DEFER** (kept in place) | no | owner decision | - |
+| C-44 | `scripts/server/.gitkeep` | **DEFER** (kept in place) | no | owner decision | - |
+| C-45 | `server/{compose.yml,Caddyfile,.env.example,README.md}` | KEEP (`README.md` link REFACTOR) | **yes** | L0B | TASK-406 |
+| C-46 | `server/scripts/*` + `server/PKI.md` | KEEP (protected security; `PKI.md` link REFACTOR) | **yes** | L0B | TASK-406 |
+| C-47 | `docs/THINGSBOARD_USER_MANUAL.md` | KEEP | - | L7 text pass | - |
+| C-48 | `docs/PRODUCTION_SECURITY.md` | DEFER | no | owner decision | - |
+| C-49 | `docs/THINGSBOARD_CLAIMING_E2E_TEST.md` | KEEP (protected claiming) | - | - | - |
+| C-50 | `docs/AI_ARCHITECT_PROMPT_...md` | DEFER (path fix L1/L2) | no | owner decision | - |
+| C-51 | `device/device_credentials.example.sh` | KEEP (provisioning entry point) | - | - | - |
+| C-52 | `.github/workflows/build.yml` | DEFER | no | L7 | - |
+| C-53 | `.github/agents/*.agent.md` | DEFER (KEEP as files) | no | L7 | - |
+| C-54 | `.github/skills/.../{SKILL.md,module-map.md}` | REFACTOR | partly | L2 | - |
+| C-55 | `scripts/thingsboard/thingsboard_client.py:6` `Server-side-api` | REFACTOR (**new in TASK-402**) | **yes** | L0B | TASK-406 |
+| C-56 | `server/README.md:348`, `server/PKI.md:354` dangling plan links | REFACTOR (**new in TASK-402**) | **yes** | L0B | TASK-406 |
+| C-57 | `.gitignore:52` `/caredentials/**` rule | KEEP (live secrets path) | - | - | - |
+
+Counts: 6 pre-migration actions across 8 candidates (`C-02`, `C-07` partly,
+`C-08`, `C-11`, `C-25`, `C-35`, `C-36`, `C-55`, `C-56`), mapped to
+`TASK-403` … `TASK-408`. Everything else is `KEEP` or `DEFER`.
 
 ---
 
 ## 7. Checks actually run, and their outcomes
 
-Everything in this section was executed during this audit. Nothing here is
-reported as passing unless it was run. Where a check was **not** run, that is
-stated explicitly.
+Everything in section 7.1-7.5 was executed during the **TASK-401** audit.
+Nothing here is reported as passing unless it was run. Where a check was **not**
+run, that is stated explicitly.
+
+**TASK-402 did not re-run the full matrix.** The decision review was primarily a
+documentation and evidence exercise; it re-verified individual facts (§7.7) and
+ran one `idf.py fullclean && idf.py build` for `esp32` (§7.7), but did not
+repeat the host matrix, the flash/monitor run, the S3/C6 builds or any hardware
+check. Section 7.1-7.6 therefore remains the TASK-401 record and must not be
+read as a fresh certification of the tree after the TASK-402 edits - those edits
+touch only this Markdown file, so no build input changed, and the single rebuild
+is consistent with that, but the host and hardware evidence is still TASK-401's.
 
 Environment: ESP-IDF **v5.5.5** at `/home/dima/projects/esp-idf`
 (`idf.py --version`), CMake 4.3.0, host GCC from `/usr/lib64/ccache/gcc`.
@@ -1076,12 +1291,59 @@ Because of the above, this document does **not** claim that the firmware,
 provisioning, OTA or hardware behaviour is verified end to end. It claims only
 what section 7.1-7.5 shows.
 
+### 7.7 Evidence re-verified during the TASK-402 decision review
+
+These are the read-only checks the decision review actually ran. Every
+correction in §10.4 is based on one of them; none is based on an assumption.
+
+| Check | Command | Outcome |
+| --- | --- | --- |
+| Worktree clean at review start | `git status --porcelain -uall` | **empty** |
+| Parent HEAD / branch position | `git rev-parse HEAD`, `git branch -vv` | `d600017`, `migration` 2 ahead of `origin/migration` |
+| Submodule unchanged | `git -C platform/hq_platform rev-parse HEAD` | `bd8f26f5e4206aedf2f6c43fd26edd72a59fec8f` - unchanged before and after |
+| Gitlink unchanged | `git ls-tree HEAD platform/hq_platform` | `160000 commit bd8f26f...` |
+| Census | `git ls-files \| wc -l`; per-directory counts | 190 entries / 189 files; root 16, `cmake` 1, `components` 44, `main` 3, `tests` 88, `scripts` 11, `server` 13, `docs` 6, `device` 1, `.github` 6 |
+| Root Kconfig not sourced | `grep -n 'Kconfig.projbuild' build/kconfigs_projbuild.in` | 6 sources; only `.../hq_led_lamp/main/Kconfig.projbuild`. Root copy absent |
+| Root Kconfig semantics | `grep -n 'ROOT_KCONFIG\|file(GLOB kconfig' /home/dima/projects/esp-idf/tools/cmake/kconfig.cmake` | `__ROOT_KCONFIG` = `${IDF_PATH}/Kconfig`; `Kconfig.projbuild` globbed **per component** only |
+| Kconfig refs to the root file | `git grep -n 'Kconfig.projbuild'` | 6 hits, all naming `main/Kconfig.projbuild`; none names the root copy |
+| Dangling production-plan refs | `git grep -n 'KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN'` | **5** live sites: `SECURITY.md:17`, `scripts/thingsboard/README.md:4`, `server/README.md:348`, `server/PKI.md:354`, plus the intentional provenance note at `FIRMWARE_PRODUCTION_READINESS_PLAN.md:3` |
+| Dangling `Server-side-api` refs | `git grep -n 'Server-side-api'` | **2** live sites: `scripts/thingsboard/README.md:6`, `scripts/thingsboard/thingsboard_client.py:6` |
+| Ignore coverage | `git check-ignore -q tests/<project>/build/x.o` for all 12 projects | **8** unignored: `lamp_control`, `app_config`, `lamp_fs`, `ota_manager`, `factory_reset`, `device_identity`, `network_manager`, `network_manager/concurrency` |
+| Tracked stubs not shadowed | `git check-ignore -q tests/app_config/config/hq_config.h`; `git ls-files \| grep 'config/hq_config.h'` | **not** ignored; 6 tracked stubs |
+| Candidate ignore pattern | throwaway repo in `/tmp/gitignore_probe` with `/tests/**/build/` | matches all three probed projects including the nested one; does not match `tests/*/config/hq_config.h` |
+| No tracked file under a test build dir | `git ls-files \| grep -E '^tests/.*/build/'` | no hits, so the pattern cannot shadow tracked content |
+| Kconfig symbol counts | `grep -cE '^\s*config KLC_' main/Kconfig.projbuild`; grep of `CONFIG_KLC_LAMP_TYPE_{PWM,RGB}` | **31** symbols; PWM **0** refs; RGB **26** refs |
+| Unity consumers | `grep -rn 'UNITY_DIR\|LAMP_CONTROL_UNITY_DIR\|lamp_control/unity' tests/*/CMakeLists.txt tests/*/*/CMakeLists.txt` | 6 use `UNITY_DIR`, 3 use `LAMP_CONTROL_UNITY_DIR`, 1 relative, 1 literal, `lamp_control` its own dir - 12 projects total |
+| Unity directory contents | `ls tests/lamp_control/unity/` | `unity.c`, `unity.h`, `unity_internals.h`, `UNITY_LICENSE.txt` |
+| Ignored entries | `git status --porcelain --ignored=matching -uall` | 17 entries; none is `caredentials/`, which does not exist on disk |
+| `caredentials` consumers | `git grep -n 'caredentials'` | 10 hits across 6 tracked files: the rule is live and must stay |
+| `scripts/` placeholders still empty | `ls -d scripts/manufacturing scripts/server` | both exist and hold only `.gitkeep` |
+| Placeholder origin | `git log --diff-filter=A -- <each placeholder>` | all four added in `01ab9ac` ("Init project") |
+| `tb_provisioning` test absence | `ls -d tests/tb_provisioning` | absent - `C-23` gap confirmed |
+| Tooling gate can actually fail | read `configs/hq_led_lamp.yml` `test_commands` | **no** - the chain ends `... && stty sane && reset \|\| true`, so `\|\| true` applies to the whole chain and the command always exits 0 |
+| Whitespace/conflict check | `git diff --check` | **PASS**, exit 0 |
+| Follow-up task headings parse | `dev_automation.task_parser.parse_tasks` on the external file | **6** tasks, `TASK-403` … `TASK-408`, all incomplete, context block 5903 chars, `find_next_task` -> `TASK-403` |
+| ESP32 clean (run in TASK-402) | `idf.py fullclean` | **PASS**, exit 0 |
+| ESP32 build (run in TASK-402) | `idf.py build` | **PASS**, exit 0. `-- KLC: partition table OK (7 partitions, LittleFS storage 393216 bytes, flash 4 MB).`; `kitchen_led_controller.bin` 0x1182f0 bytes, 37% free - identical to the TASK-401 size in §7.1, which is expected because TASK-402 changed only this Markdown file |
+| `CONFIG_KLC_*` in build output | `grep -c '#define CONFIG_KLC_' build/config/sdkconfig.h` | **26** - unchanged |
+| Worktree after the build | `git status --porcelain -uall` | only `M docs/CLEANUP_INVENTORY.md`; the build wrote nothing tracked |
+
+**Not re-run in TASK-402**, deliberately: `idf.py build` for `esp32s3`/
+`esp32c6`, `idf.py flash`, the monitor/backtrace check, the 12-project host
+matrix, `python3 server/scripts/test_pki.py`, every on-target script, the
+`server/` Compose stack, and every hardware, OTA, provisioning and claiming
+check. None of them is claimed as re-verified. The one build that **was** run
+proves only that the `esp32` project still configures and compiles; it says
+nothing about behaviour, because no product file changed.
+
 **The automation gate for this task is audit-only.** The configured build gate
 is `git diff --check` plus the commands recorded above; it is deliberately
 limited to audit documents and must **not** be read as certifying a cleanup, a
 firmware build or a deployment. Real build and test gates (the ESP build, the
 12-project host matrix, the on-target checks) have to be restored in the
-automation configuration before any L0B cleanup or migration task runs.
+automation configuration before any L0B cleanup or migration task runs. Note
+that the configured `test_commands` cannot fail at all (see the table above),
+so "the gate passed" currently means only "the commands ran".
 
 ---
 
@@ -1130,4 +1392,113 @@ L1 work.
   to L0B or a later stage and need their own task and validation.
 * It does not claim that firmware, provisioning, OTA, claiming or hardware
   behaviour was verified beyond what section 7 reports.
-* It does not create cleanup tasks. TASK-402 owns the follow-up task file.
+* It does not create cleanup tasks. `TASK-402` owns the follow-up task file,
+  and that file is **outside this repository** (see §10). It does not implement
+  any cleanup, does not delete a product file and does not generate migration
+  tasks.
+
+---
+
+## 10. Follow-up: pre-migration cleanup tasks (TASK-402 output)
+
+**The follow-up file is external to this repository.**
+
+```
+/home/dima/projects/hq_workspace/tasks/hq_led_lamp-cleanup-tasks.md
+```
+
+It is **not** tracked by `hq_led_lamp`, it is **not** in this commit, it is
+**not** in any `hq_led_lamp` diff, and no `tasks/` directory was created inside
+`hq_led_lamp`. It must be reviewed separately, by its absolute path, by an
+operator - a reviewer looking only at the repository diff will not see it.
+This section exists so the repository itself records that the file exists and
+which task IDs it proposes.
+
+### 10.1 Proposed task IDs and the candidates they cover
+
+| Task | Covers | Paths touched | Depends on |
+| --- | --- | --- | --- |
+| `TASK-403` | `C-02` | delete `Kconfig.projbuild` | - |
+| `TASK-404` | `C-25`, `C-35` | delete `components/.gitkeep`, `tests/.gitkeep` | - |
+| `TASK-405` | `C-08`, `C-36` | `SECURITY.md`, `scripts/thingsboard/README.md` | - |
+| `TASK-406` | `C-55`, `C-56` | `scripts/thingsboard/thingsboard_client.py`, `server/README.md`, `server/PKI.md` | `TASK-405` |
+| `TASK-407` | `C-11` | `.gitignore` (lines 4-7 only; line 52 untouched) | after `TASK-403`, `TASK-404` |
+| `TASK-408` | `C-07` (descriptive half only) | `README.md` (lines 53-57, 103, 106, 118-120 only; the pin line is untouched) | `TASK-403`, `TASK-404` |
+
+Six small tasks, one concern each. **No task modifies
+`platform/hq_platform`**; the external file states this as a hard rule and each
+task repeats it in its acceptance criteria. **No task deletes a product source
+file** - the only removals are `Kconfig.projbuild` (proved inert, `C-02`) and
+two empty `.gitkeep` placeholders (`C-25`, `C-35`).
+
+### 10.2 What stays deferred and therefore has no task
+
+`C-43`/`C-44` (manufacturing/server placeholders - owner decision, §5.1),
+`C-05` (S3/C6 board profile - hardware owner, §5.2), `C-28`
+(`KLC_LED_PWM_RESOLUTION_BITS` - §5.3), `C-48` (`docs/PRODUCTION_SECURITY.md`
+ownership - §5.4), `C-50` (`docs/AI_ARCHITECT_PROMPT_...` keep/remove - §5.5),
+`C-53` (agent definitions - §5.6), `C-52` (CI hardening - §5.7), `C-29` (Unity
+relocation - L2), `C-54` (skill path claims - L2, deliberately not written
+against the current pin), `C-31` (`tb_application` mock dependency - L2), and
+`C-22`/`C-23` (platform contract and test coverage). Each keeps its owner, open
+question and required validation in §5. **None of them is a `TASK-40x`.**
+
+### 10.3 Operator prerequisites recorded in the external file
+
+The external file states, before its first task, that an operator must:
+
+1. review the file itself (it is outside every repository diff);
+2. point `tasks_file` in `configs/hq_led_lamp.yml` at its absolute path
+   (`/home/dima/projects/hq_workspace/tasks/hq_led_lamp-cleanup-tasks.md`)
+   instead of the audit plan, keeping the audit plan for traceability;
+3. configure real build and test commands for the chosen baseline, because the
+   audit-only config is **not** sufficient for cleanup - in particular the
+   configured `test_commands` entry ends with `... && stty sane && reset || true`,
+   so the `|| true` swallows every earlier failure and the gate can never fail;
+4. start from a clean worktree and re-confirm the submodule revision
+   (`bd8f26f`) before and after each task;
+5. record any unavailable hardware, OTA, provisioning or claiming check as not
+   run rather than passed.
+
+### 10.4 TASK-402 review log - what changed in this document
+
+This section records exactly what the decision review altered, so a reader can
+see that every change is a correction of evidence, not a change of mind without
+cause.
+
+| Item | TASK-401 said | TASK-402 correction |
+| --- | --- | --- |
+| §1.1 revisions | HEAD `5227740`, 1 commit ahead | Added the TASK-402 HEAD (`d600017`) and the 2-commits-ahead state; the audit values are kept as historical |
+| §1.2 ignored paths | 17 entries listed | Confirmed 17; clarified that `caredentials/` is **not** among them because it does not exist, although its ignore rule is live (`C-57`) |
+| §1.3 census | 189 entries / 188 files | 190 entries / 189 files - the inventory itself is the 189th file; `docs/` is 6, not 5 |
+| `C-02` references | grep "returns only `main/` references" | The grep is not clean: 6 hits, all naming `main/Kconfig.projbuild`. Evidence restated as the generated Kconfig tree |
+| `C-02` evidence | "per component" glob | Added the `__ROOT_KCONFIG = ${IDF_PATH}/Kconfig` line that makes the argument airtight |
+| `C-25`/`C-35`/`C-43`/`C-44` | REMOVE all four **and** DEFER on intent | Split: `C-25`/`C-35` **REMOVE now**; `C-43`/`C-44` **DEFER**, kept in place. The original classification was self-contradictory |
+| `C-08` validation | repository-wide grep returns nothing | Unsatisfiable - `FIRMWARE_PRODUCTION_READINESS_PLAN.md:3` cites the same name deliberately. Scoped to the five live sites; `TASK-401` also missed **three** of them |
+| `C-36` validation | `Server-side-api` grep returns nothing | Only satisfiable if `thingsboard_client.py:6` is fixed too; recorded as `C-55` |
+| `C-07` | "both targets configure and build" | Only **S3** builds; C6 is configure-only (§7.3). Targets table wording constrained accordingly |
+| `C-11` evidence | 6 of 12 projects unignored | **8** of 12 - `network_manager` and `network_manager/concurrency` were omitted. Pattern verified in a throwaway repo, with a guard against shadowing `tests/*/config/hq_config.h` |
+| `C-28` evidence | RGB alternative has 29 hits | **26** hits; the PWM symbol has **0**, which is unchanged |
+| `C-29` evidence | "eleven projects set `UNITY_DIR`" | Only six use `UNITY_DIR`; three use `LAMP_CONTROL_UNITY_DIR`, one a relative path, one a literal; all twelve consume the directory. Move count is 12 CMake files, not 11 |
+| `C-55`, `C-56`, `C-57` | absent | Added: two dangling-reference sites TASK-401 missed and the secrets-ignore rule it conflated with test-build ignores |
+| §6 | 5 columns | Added a `Task` column mapping each candidate to its `TASK-40x`, or `-` |
+| §10 | "TASK-402 owns the follow-up task file" | Names the external file by absolute path, lists the task IDs and records that it is outside the repository and outside the commit |
+
+No decision was reversed without new evidence. The only classification changes
+are the `C-43`/`C-44` split (from an inconsistent REMOVE+DEFER to a plain
+DEFER) and the three added candidates.
+
+### 10.5 What this task did not do
+
+* It did not implement any cleanup: no file was deleted or edited except this
+  inventory.
+* It did not change, bump or inspect the `platform/hq_platform` submodule
+  beyond read-only evidence; `git -C platform/hq_platform rev-parse HEAD` is
+  still `bd8f26f5e4206aedf2f6c43fd26edd72a59fec8f` and the gitlink is unchanged.
+* It did not generate migration tasks. `TASK-403` … `TASK-408` are L0B
+  cleanup only; L1-L7 remain the migration plan's own work.
+* It did not re-run the 12-project host matrix, the flash/monitor check, the
+  S3/C6 builds or any hardware, OTA, provisioning or claiming check. Section
+  7.1-7.6 is the TASK-401 record and is not re-certified here; the one
+  `esp32` `fullclean && build` that TASK-402 did run is recorded in §7.7. The
+  gate for this task is audit-document-only.
