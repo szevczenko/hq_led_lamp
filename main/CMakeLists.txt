@@ -18,7 +18,7 @@
 #      decision (fresh device at init, or a credentialed device whose saved
 #      credentials exhausted the bounded CONNECT_FAILED budget), keeps the
 #      temporary AP up for the bounded success-grace interval
-#      (CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS, the single grace
+#      (CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS, the single grace
 #      source of truth since TASK-131) and retires it on success.  The
 #      supervisor (TASK-133) is a pure consumer: it polls the adapter's
 #      outcome events (wifi_provisioning_manager_poll_event()) and maps
@@ -33,9 +33,9 @@
 #      provisioning only ever hands control back to the NETWORK gate, never
 #      past it.
 #
-# `app_state` supplies the state machine, `osal` the supervisor's
+# `app_state` supplies the state machine, `hq_osal` the supervisor's
 # sleep cadence (osal_task_delay_ms), and `wifi_provisioning_manager` +
-# `mongoose` the provisioning portal and the shared Mongoose process that
+# `hq_mongoose` the provisioning portal and the shared Mongoose process that
 # hosts its listeners (and later MQTT/TLS).  Kconfig-derived values
 # (CONFIG_KLC_LED_PWM_GPIO etc.) come from the IDF-generated sdkconfig.h,
 # which is on every component's include path.
@@ -44,7 +44,8 @@ idf_component_register(
     SRCS "app_main.c"
     INCLUDE_DIRS "."
     REQUIRES lamp_control lamp_fs app_config network_manager mqtt_cfg
-             device_identity app_state osal wifi_provisioning_manager mongoose
-             thingsboard tb_application tb_provisioning ota_manager factory_reset
+             device_identity app_state hq_osal wifi_provisioning_manager
+             hq_mongoose hq_thingsboard tb_application tb_provisioning ota_manager
+             factory_reset
              app_update esp_app_format
 )

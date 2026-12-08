@@ -6,5 +6,5 @@ idf_component_register(
     SRCS "app_state.c"
     INCLUDE_DIRS "include"
     REQUIRES hq_app_services
-    PRIV_REQUIRES lamp_control osal
+    PRIV_REQUIRES hq_osal lamp_control
 )

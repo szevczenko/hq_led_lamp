@@ -20,7 +20,7 @@ endif()
 
 # --- PWM clock-budget check -------------------------------------------------
 # ESP32 LEDC high-speed timer is clocked from APB (80 MHz).  The ESP HAL PWM
-# backend (platform/hq_platform/src/hal/esp/hal_pwm_esp.c) runs LEDC at a
+# backend (platform/hq_platform/src/hal/hq_hal/esp/hal_pwm_esp.c) runs LEDC at a
 # FIXED 13-bit duty resolution, so the budget must be validated against 2^13
 # regardless of the Kconfig resolution value:
 # valid if: frequency * 2^13 <= APB_CLK_HZ

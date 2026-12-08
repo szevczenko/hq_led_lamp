@@ -10,7 +10,7 @@
 #   - `app_config` (validated manufacturing/configuration records) is used
 #     only by the load path; no app_config type appears in the public
 #     header.
-#   - `osal` (file I/O) and `json` (cJSON strict-schema parsing) are
+#   - `hq_osal` (file I/O) and `json` (cJSON strict-schema parsing) are
 #     implementation-only.
 #   - `lamp_control` (fail-off) is used only by the implementation.
 # All are private: product-domain modules depend only on
@@ -19,5 +19,5 @@
 idf_component_register(
     SRCS "device_identity_facade.c"
     INCLUDE_DIRS "include"
-    PRIV_REQUIRES osal json app_config lamp_control thingsboard
+    PRIV_REQUIRES hq_osal json app_config lamp_control hq_thingsboard
 )

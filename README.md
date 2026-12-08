@@ -98,7 +98,7 @@ standard flash/monitor loop).
 ## Platform submodule
 
 `platform/hq_platform` is pinned to commit
-`e2a6d1bbd975b006981ee7ab871dec6284c45a48`.
+`0726ba98255f27fa8146f57c6af58526cf85ea6e`.
 To bump the platform, update the submodule in a dedicated MR.
 
 ## Repository structure

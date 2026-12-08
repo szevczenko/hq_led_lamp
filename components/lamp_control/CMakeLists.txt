@@ -2,7 +2,7 @@
 #
 # ESP-IDF component registration.  The component implements the validated
 # lamp policy on top of the portable HAL PWM contract and therefore requires
-# the `hq_hal` component (src/hal in the hq_platform submodule), which
+# the `hq_hal` component (src/hal/hq_hal in the hq_platform submodule), which
 # selects the target backend (ESP-IDF LEDC on board, POSIX simulation on the
 # host).  Nothing in this component references ESP-IDF LEDC/GPIO directly.
 

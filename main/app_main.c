@@ -1251,7 +1251,7 @@ static void supervise_iteration(void)
         if (tb_application_is_synchronized(s_tb_client))
         {
             (void)app_state_deliver(APP_EVENT_SYNC_COMPLETE,
-                                    APP_OWNER_THINGSBOARD);
+                                    APP_OWNER_INTEGRATION);
             ota_manager_request_image_confirmation();
             ota_manager_request_check();
         }
