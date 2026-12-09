@@ -20,6 +20,9 @@ Your default workflow is analysis first, then explicit approval before code chan
 ## Constraints
 
 - Do not edit generated output under build directories unless the user explicitly asks.
+- Do not edit anything inside `platform/hq_platform/`: it is a pinned submodule. Platform work belongs to that repository.
+- Do not enable a platform component by editing CMake; add it to `defconfig/kitchen_led_controller.defconfig` (the product profile).
+- Do not add a second owner of the OTA boot confirmation: `osal_ota_init()` / `osal_ota_confirm_running_image()` run from `components/ota_manager/ota_boot_confirm.c`, polled by the supervisor only in its `ONLINE` state.
 - Do not introduce direct Linux socket or TCP/IP stack usage when an OSAL or existing transport abstraction should own it.
 - Do not start with broad refactors.
 - Do not make code changes before summarizing the local findings and asking for approval.
@@ -61,12 +64,18 @@ source ../esp-idf-v5.5.4/export.sh
 This must be run from the project root (`hq_led_lamp/`). The ESP-IDF tree is
 located at the sibling path `../esp-idf-v5.5.4` relative to the workspace.
 
-To build the firmware for ESP32-WROOM-32D:
+To build the firmware for ESP32-WROOM-32D, for the configured product profile
+(`defconfig/kitchen_led_controller.defconfig`):
 
 ```bash
 source ../esp-idf-v5.5.4/export.sh
-idf.py build
+python3 -m pip install kconfiglib      # required by the platform config generator
+idf.py fullclean && idf.py build
 ```
+
+`idf.py menuconfig` shows only the product half (`CONFIG_KLC_*` in
+`main/Kconfig.projbuild`); the `CONFIG_HQ_*` platform closure comes from the
+defconfig.  See `README.md` "Configuration: two Kconfig systems, one profile".
 
 To build and flash to connected hardware:
 

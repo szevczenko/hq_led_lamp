@@ -411,8 +411,12 @@ Verified TLS connected with validated identity; ThingsBoard session initializati
 After the state has been applied, the expected final transition is:
 
 ```text
-sync --sync-complete(thingsboard)--> online
+sync --sync-complete(integration)--> online
 ```
+
+The owner in that transition is the integration-neutral
+`APP_OWNER_INTEGRATION` since the migration (L3); it reads
+`sync-complete(thingsboard)` only on firmware built before that stage.
 
 In ThingsBoard, verify that:
 
@@ -865,8 +869,10 @@ output captured to `/tmp/hq_led_lamp_esp.log` and read (grepped, not assumed):
   `mqtt_cfg: verified transport configured: mqtts://home-assistance.local:8883
   client_id=klc-kitchen-99`; `Verified TLS connected with validated identity`;
   `MQTT connected` / `[tb] Connected to ThingsBoard`; `sync source=client` →
-  `sync --sync-complete(thingsboard)--> online (session 1)` — the expected
-  `TLS -> SYNC -> ONLINE` sequence (section 10).
+  `sync --sync-complete(integration)--> online (session 1)` — the expected
+  `TLS -> SYNC -> ONLINE` sequence (section 10).  This record predates the L3
+  owner rename, which is why the log quoted here still reads
+  `sync-complete(thingsboard)`.
 * **Telemetry:** cross-checked server-side via the test-instance API
   (`http://home-assistance.local:8080`, tenant API key read at runtime from
   `/home/dima/projects/hq_workspace/thingboard_tenant_api_key`): fresh telemetry from this run

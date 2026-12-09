@@ -196,7 +196,14 @@ done
 
 These cover configuration schema validation, application state transitions and retry budgets, identity parsing and zeroization boundaries, LittleFS lifecycle, and Wi-Fi provisioning event handling. `tests/ota` contains on-target scripts (section 8), not a host CMake suite.
 
-Known pre-existing host failures may occur in the Wi-Fi provisioning fallback/race scenarios. They are unrelated to RGB, OTA, or ThingsBoard protocol changes and are recorded in the repository testing notes.
+One known pre-existing, intermittent host failure was recorded in the audit:
+`wifi_provisioning_manager_tests` segfaults rarely (about 1 run in 200 in the
+audit, 0 in 200 after the cleanup) because the test double's `osal_log_printf`
+is not thread-safe and the concurrency case drives it from several threads
+(`docs/CLEANUP_INVENTORY.md` §6.1.7, owner: test maintainer). It is unrelated
+to the migration; re-run the project before treating a failure as a
+regression.  The full matrix was green in both PWM and RGB modes for every
+migration stage, including the L7 verification.
 
 ## 3. hq_platform ThingsBoard Tests
 
@@ -206,19 +213,19 @@ Initialize the platform test dependency if needed:
 git -C platform/hq_platform submodule update --init tests/unity
 ```
 
-Build and run the complete platform ThingsBoard test binary:
+Build and run the complete platform ThingsBoard test binary.  `HQ_DEFCONFIG`
+must be an **absolute** path: the platform configuration generator runs with
+the platform root as its working directory.
 
 ```bash
-cd platform/hq_platform
-cmake -B /tmp/hqp_build \
-  -DHQ_DEFCONFIG=defconfig/posix.defconfig \
+cmake -S platform/hq_platform -B /tmp/hqp_build \
+  -DHQ_DEFCONFIG=$PWD/platform/hq_platform/defconfig/posix.defconfig \
   -DHQ_BUILD_TESTS=ON
 cmake --build /tmp/hqp_build --target tb_tests
 /tmp/hqp_build/tests/tb_tests
-cd ../..
 ```
 
-The platform suite covers 60 tests, including:
+The platform suite covers 79 tests at the pinned commit, including:
 
 - ThingsBoard client lifecycle,
 - MQTT publish, subscribe, reconnect, and request handling,
@@ -226,7 +233,9 @@ The platform suite covers 60 tests, including:
 - combined client/shared attribute request (`tb_attributes_request`),
 - provisioning and claiming,
 - firmware update protocol and checksum handling,
-- RPC transport behavior.
+- RPC transport behavior,
+- the `hq_integration` contract used by the L6 decision
+  (`components/tb_application/README.md`).
 
 ## 4. ESP-IDF Firmware Build
 
@@ -455,16 +464,21 @@ considered complete.
 
 ## 9. Full Regression Command
 
-The following runs the main host suites, the platform suite, and the target build:
+The following runs the full host matrix exactly as CI does, the platform
+suite, the source-level migration gates, and the target build:
 
 ```bash
 set -e
 cd ~/projects/hq_led_lamp
 
-for test in app_config app_state device_identity factory_reset lamp_control lamp_fs mqtt_cfg network_manager ota_manager tb_application wifi_provisioning_manager; do
-  cmake -S "tests/$test" -B "/tmp/klc_$test"
-  cmake --build "/tmp/klc_$test"
-  ctest --test-dir "/tmp/klc_$test" --output-on-failure
+projects=(lamp_control app_config app_state device_identity lamp_fs mqtt_cfg \
+          network_manager network_manager/concurrency tb_application \
+          wifi_provisioning_manager ota_manager factory_reset)
+for project in "${projects[@]}"; do
+  build_dir="build/host-tests/${project//\//_}"
+  cmake -S "tests/$project" -B "$build_dir"
+  cmake --build "$build_dir" --parallel
+  ctest --test-dir "$build_dir" --output-on-failure
 done
 
 cmake -S tests/tb_application -B /tmp/klc_tb_application_rgb \
@@ -472,17 +486,26 @@ cmake -S tests/tb_application -B /tmp/klc_tb_application_rgb \
 cmake --build /tmp/klc_tb_application_rgb
 ctest --test-dir /tmp/klc_tb_application_rgb --output-on-failure
 
-cd platform/hq_platform
-cmake -B /tmp/hqp_build \
-  -DHQ_DEFCONFIG=defconfig/posix.defconfig \
+# platform suite; the defconfig path must be absolute (see section 3)
+cmake -S platform/hq_platform -B /tmp/hqp_build \
+  -DHQ_DEFCONFIG=$PWD/platform/hq_platform/defconfig/posix.defconfig \
   -DHQ_BUILD_TESTS=ON
 cmake --build /tmp/hqp_build --target tb_tests
 /tmp/hqp_build/tests/tb_tests
-cd ../..
+
+# source-level migration gates (README pin, retired symbols, rollback symbol,
+# single OSAL confirmation owner, CI project list, product profile closure)
+python3 scripts/ci/check_migration_gates.py
+
+python3 server/scripts/test_pki.py
 
 source ../esp-idf-v5.5.4/export.sh
-idf.py build
+idf.py fullclean && idf.py build
 ```
+
+On-target checks are separate and cannot be automated from this command:
+section 8 (OTA through ThingsBoard) and section 8.1 (boot confirmation and
+rollback via `tests/ota/hil_boot_confirm.py`).
 
 ## 10. Security Notes
 

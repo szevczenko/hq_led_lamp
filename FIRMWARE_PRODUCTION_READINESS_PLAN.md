@@ -94,16 +94,40 @@ tb -X POST "$TB_BASE_URL/api/rpc/twoway/$DEV_ID" \
 ### 0.4 Host tests
 
 ```bash
-# application components
-cmake -S tests/<x> -B /tmp/klc_<x> && cmake --build /tmp/klc_<x> && ctest --test-dir /tmp/klc_<x> --output-on-failure
+# application components (the 12 projects of .github/workflows/build.yml)
+for test in lamp_control app_config app_state device_identity lamp_fs mqtt_cfg \
+            network_manager network_manager/concurrency tb_application \
+            wifi_provisioning_manager ota_manager factory_reset; do
+  cmake -S "tests/$test" -B "/tmp/klc_${test//\//_}" && \
+  cmake --build "/tmp/klc_${test//\//_}" && \
+  ctest --test-dir "/tmp/klc_${test//\//_}" --output-on-failure
+done
 
-# platform (ThingsBoard)
+# platform (ThingsBoard); HQ_DEFCONFIG must be absolute because the platform
+# generator runs from the platform root
 git -C platform/hq_platform submodule update --init tests/unity
-cd platform/hq_platform && cmake -B /tmp/hqp_build -DHQ_DEFCONFIG=defconfig/posix.defconfig -DHQ_BUILD_TESTS=ON \
-  && cmake --build /tmp/hqp_build --target tb_tests && /tmp/hqp_build/tests/tb_tests
+cmake -S platform/hq_platform -B /tmp/hqp_build \
+  -DHQ_DEFCONFIG=$PWD/platform/hq_platform/defconfig/posix.defconfig \
+  -DHQ_BUILD_TESTS=ON && \
+  cmake --build /tmp/hqp_build --target tb_tests && /tmp/hqp_build/tests/tb_tests
 ```
 
-Known failures unrelated to this plan: `wifi_provisioning_fallback_flow_tests`, `wifi_provisioning_race_tests`.
+`tb_application` runs three binaries; the broker regression
+(`tb_broker_integration_tests`) needs `TB_IT_MQTT_URL=mqtt://127.0.0.1:1884`
+and reports **SKIPPED** (exit 77) without a broker — never `Passed`.
+
+Source-level gates of the migration (README pin vs gitlink, retired symbols,
+rollback symbol, single OSAL confirmation owner, CI project list, profile
+closure):
+
+```bash
+python3 scripts/ci/check_migration_gates.py
+```
+
+Known failures unrelated to this plan: `wifi_provisioning_fallback_flow_tests`,
+`wifi_provisioning_race_tests` (they fail to link in the platform tree on this
+host without an extra Python package; the platform `tb_tests` binary that this
+plan uses passes 79/79).
 
 ### 0.5 ThingsBoard source code (optional)
 
@@ -456,6 +480,14 @@ Describe the production-line procedure in `docs/`, without running it:
 - OTA image signing (consistent with Secure Boot),
 - rotation of `provision_device_secret` per production batch,
 - disabling JTAG and UART download mode (eFuse) in the production build.
+
+The document that holds this procedure is
+[`docs/PRODUCTION_SECURITY.md`](docs/PRODUCTION_SECURITY.md); `SECURITY.md`
+links to it and to this stage.  **Nothing in this stage has been executed on
+the test board, and no firmware in this repository is production-ready**: the
+default build boots an unsigned image with flash encryption and Secure Boot
+disabled.  `docs/CLEANUP_INVENTORY.md` §5.4 records the open ownership
+question about how this document and this stage are kept in agreement.
 
 ---
 

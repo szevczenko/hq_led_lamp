@@ -1013,6 +1013,12 @@ is deleted or rewritten.
 * **Actionable before migration**: **no** - it needs an ownership decision, and
   the content is security-relevant, so it is protected by the audit rules.
 * **Decision**: DEFER. It is **not** a REMOVE candidate.
+* **L7 update (`TASK-416`)**: the ownership decision is still open, so nothing
+  was merged or deleted. The "no inbound reference" part of the evidence is
+  now stale: `SECURITY.md`, `FIRMWARE_PRODUCTION_READINESS_PLAN.md` stage 8,
+  `server/README.md`, `server/PKI.md` and `README.md` all link to the document.
+  The open question is therefore narrowed to "which of the two is canonical"
+  (§11.2).
 
 ### 5.5 C-50 - `docs/AI_ARCHITECT_PROMPT_THINGSBOARD_CUSTOMER_CLAIMING.md`
 
@@ -1759,3 +1765,65 @@ DEFER) and the three added candidates.
   7.1-7.6 is the TASK-401 record and is not re-certified here; the one
   `esp32` `fullclean && build` that TASK-402 did run is recorded in §7.7. The
   gate for this task is audit-document-only.
+
+## 11. L7 outcome — every deferred item revisited (TASK-416)
+
+The migration removed the reason most deferrals existed: the platform layout
+and API are now the target ones, the CI job builds the product profile, and
+the sources that referenced the old paths are gone.  Every `DEFER` of §5 and
+§10.2 was therefore revisited by reading its current users again — never by
+assuming the migration made it disposable.  Nothing below was deleted, merged
+or silently resolved; a `DEFER` that stays deferred names its owner and the
+evidence that would settle it.
+
+### 11.1 Closed in L7
+
+| ID | Was | L7 outcome and evidence |
+| --- | --- | --- |
+| `C-52` | CI workflow hardening, DEFER to L7 | **Closed.** `.github/workflows/build.yml` now (a) builds the product profile from `defconfig/kitchen_led_controller.defconfig` with `idf.py fullclean && idf.py build` after `pip install kconfiglib`, so a defconfig or submodule-pointer change is built by this repository's CI (the platform `scripts/check_profiles.sh` never sees a defconfig that lives here); (b) installs `kconfiglib` in the host job as well, which the platform configure step requires if any host project starts invoking it; (c) keeps the 12-project list and the broker regression; (d) runs `scripts/ci/check_migration_gates.py`, a new source-level gate over the §6 checklist (README pin vs gitlink, retired schema/API/path symbols, rollback symbol in all three defaults files, the single OSAL confirmation owner, the CI project list vs the tree, the product profile closure and this workflow's own contract); (e) runs `python3 server/scripts/test_pki.py`. The workflow was checked statically (the new gates run locally: `== 0 failure(s)`); a green CI run is not claimed because this environment has no GitHub runner. Still out of CI scope, unchanged by this task: the `server/` Compose stack, the on-target scripts and `tests/thingsboard` (opt-in by design), and an S3/C6 or negative-defconfig job (they need ESP-IDF images; the negative case is covered by the platform gate and re-verified locally, §6 item 9 of the migration plan) |
+| `C-53` | `.github/agents/*.agent.md`, DEFER (KEEP as files) | **Closed.** Both files are kept and now state the target layout: no edits inside `platform/hq_platform`, enable a component through the defconfig, no second OTA boot-confirmation owner, the two Kconfig systems, `idf.py fullclean` with `kconfiglib`, and the `tests/*/config/hq_config.h` stubs mirroring the profile. The files still make no path claims that break after the migration |
+| `C-07` | `README.md` (pin half was L1) | **Closed.** The pin was fixed in L1; L7 rewrote the header (RGB/PWM variant), added the two-Kconfig-systems section the plan's §7 risk table asks for, the layered platform tree, the structure block (now incl. `defconfig/` and `scripts/ci/`), and the per-target evidence table with the C6 build defect and the "not a production-readiness claim" warning |
+| `C-10` | `FIRMWARE_PRODUCTION_READINESS_PLAN.md` text pass | **Closed.** §0.4 now runs the CI-shaped host matrix, the platform suite with an absolute `HQ_DEFCONFIG` (the path documented before was relative and fails from the platform root), the migration gates and the PKI tests; stage 8 points at `docs/PRODUCTION_SECURITY.md` and says explicitly that nothing in it was executed and that no image here is production-ready; the known-failure note now records what was actually observed |
+| `C-47` | `docs/THINGSBOARD_USER_MANUAL.md` text pass | **Closed.** The expected transition is `sync --sync-complete(integration)--> online` (L3 renamed the owner), and the historical quoting still carries the old `thingsboard` owner name with a note saying why |
+| `C-54` | `.github/skills/thingsboard-feature-implementation/` path claims | **Closed.** The skill and its module map name the target integration paths, the `hq_integration` contract and the product-side glue, and add the migration rules plus `scripts/ci/check_migration_gates.py` as the validation step |
+| `C-29` | `tests/lamp_control/unity/` shared vendored Unity, DEFER to L2 | **Reviewed in L2, deliberately not moved.** L2 rewrote every test `CMakeLists.txt`; moving the directory would have been a 12-file rename with no behavioural gain and would have touched the same files twice. It stays where it is, referenced by all 12 projects; the only cost is that the path is misleading, which each project's header comment now makes explicit. Reopening it is a cosmetic change with no owner for it, so it is **closed as won't-fix** rather than deferred |
+| `C-31` | `tests/tb_application` dependency on the platform test tree, REFACTOR (narrow) in L2 | **Closed in L2** by narrowing it to `platform/hq_platform/tests/thingsboard/mqtt_app_mock.{c,h}` (kept path) plus the platform sources the test compiles; L6 added two more binaries to the same project without widening the dependency |
+
+### 11.2 Still deferred — owner, reason, required validation
+
+| ID | Item | Owner | Why it stays deferred after L7 | What would close it |
+| --- | --- | --- | --- | --- |
+| `C-43`/`C-44` | `scripts/manufacturing/.gitkeep`, `scripts/server/.gitkeep` (both 0 bytes) | product maintainer (`@szevczenko`) | The migration changed nothing about whether a manufacturing/server helper line is still planned; `README.md` still describes them as empty placeholders, so the structure block promises nothing that does not exist. Deleting them would silently resolve a product decision | Maintainer confirms no tooling is pending; delete both and the README lines in one change |
+| `C-05` | `sdkconfig.defaults.esp32{s3,c6}` lamp type / pins | hardware owner (`@szevczenko`), schematic as source of truth | Needs a hardware decision, not a code change. Both targets still inherit `CONFIG_KLC_LAMP_TYPE_RGB`; the S3 builds and the C6 does not (platform `mongoose.h` → `soc/rtc_cntl_reg.h`, §6.1.7 — unchanged at the new pin) | Real pins known → set the lamp type/pins, re-run configure+build for that target and verify the lamp output on the board |
+| `C-23` | `components/tb_provisioning` has no host test project | migration implementer / product maintainer | Adding a project is net-new work, not cleanup; the component is still live (`main/app_main.c` calls `tb_provisioning_load()`/`_enroll()`), and its only coverage remains the on-target provisioning flow | A decided test plan plus a new `tests/tb_provisioning` entry in the CI list that configures, builds and passes |
+| `C-28` | `KLC_LED_PWM_RESOLUTION_BITS` is a no-op knob | product maintainer + platform HAL owner | Changing it alters a user-visible Kconfig contract, and the fixed 13-bit choice lives in the submodule (out of scope for every task here) | A platform-side configurable resolution (or a documented clamp) plus a `lamp_control` duty-mapping check |
+| `C-48` | `docs/PRODUCTION_SECURITY.md` ownership | security owner (`@szevczenko`) | Security content: L7 only added inbound links (`SECURITY.md`, the readiness plan, `server/README.md`, `server/PKI.md`, `README.md`), which removes the "no inbound reference" evidence without merging or deleting anything. Whether it is the canonical procedure or a duplicate of readiness stage 8 is still an ownership call | The owner states which document is canonical; the other one is reduced to a pointer, with no security guidance lost |
+| `C-50` | `docs/AI_ARCHITECT_PROMPT_THINGSBOARD_CUSTOMER_CLAIMING.md` | product maintainer + claiming feature owner | It is the origin document of the claiming work; the path fix is done (L2), but whether a historical prompt stays in the product repository is a product decision, and the file is protected as claiming documentation | Every requirement it states is traceable to `THINGSBOARD_CLAIMING_E2E_TEST.md`/the user manual, and the owner agrees to move or delete it |
+
+### 11.3 Re-checked and kept, no action due
+
+`C-02` (root `Kconfig.projbuild`), `C-25` and `C-35` (the two empty `.gitkeep`
+files) were removed by L0B (`TASK-403`/`TASK-404`); `C-08`, `C-36`, `C-55` and
+`C-56` were the L0B documentation fixes (`TASK-405`/`TASK-406`); `C-11` was the
+L0B `.gitignore` coverage fix (`TASK-407`).  `C-01`, `C-04`, `C-12`, `C-13`,
+`C-14`, `C-19`-`C-21`, `C-27`, `C-39` were the migration's own work and are
+done in L1-L5.  `C-03` (`partitions.csv`), `C-06` (`version.txt`), `C-09`
+(`TESTING.md`), `C-15`-`C-18`, `C-24`, `C-26`, `C-30`, `C-32`-`C-34`, `C-37`,
+`C-38`, `C-40`-`C-42`, `C-45`, `C-46`, `C-49`, `C-51`, `C-57` stay `KEEP`:
+each is a live build input, a protected provisioning/OTA/recovery/security/
+claiming path, an external entry point or an ignore rule for a real secrets
+path.  L7 verified their references still resolve at the new pin (`grep` for
+the old paths finds nothing outside this inventory and the migration plan,
+§6 items 1-2 of the migration plan).
+
+### 11.4 What this section is not
+
+It is not a re-run of §7 or §6.1: those remain the TASK-401/TASK-402/TASK-409
+records at the old pin.  The post-migration evidence is in
+`docs/MIGRATION_PLAN.md` §6 and in the per-stage commit messages; this section
+records only the **cleanup outcomes** of the items those stages unblocked.
+No check that needs hardware, a broker, a tenant or a runner was upgraded from
+"not run" to "passed" here: the L7 evidence that needed the attached board is
+the L5 HIL rerun recorded in the migration plan's §6.
+
+---

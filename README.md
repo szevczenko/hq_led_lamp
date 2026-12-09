@@ -1,8 +1,11 @@
 # Kitchen LED Controller
 
-Single-channel kitchen LED controller firmware for ESP32-WROOM-32D.
-Drives an external MOSFET with PWM. Connects to a local ThingsBoard instance
-over MQTT with verified TLS and a per-device access token.
+Kitchen LED controller firmware for ESP32-WROOM-32D.  The lamp output drives
+MOSFETs through PWM.  The variant is a product Kconfig choice in
+`main/Kconfig.projbuild` — **RGB** (three channels) or **PWM** (one channel);
+the tracked `sdkconfig.defaults` selects RGB, while the Kconfig default is
+PWM.  The device connects to a local ThingsBoard instance over MQTT with
+verified TLS and a per-device access token.
 
 ThingsBoard setup, shared attributes, dashboard controls, and troubleshooting
 are documented in [docs/THINGSBOARD_USER_MANUAL.md](docs/THINGSBOARD_USER_MANUAL.md).
@@ -11,6 +14,9 @@ are documented in [docs/THINGSBOARD_USER_MANUAL.md](docs/THINGSBOARD_USER_MANUAL
 
 - [ESP-IDF v5.5.4](https://github.com/espressif/esp-idf/releases/tag/v5.5.4)
 - CMake ≥ 3.16
+- `kconfiglib` (`python3 -m pip install kconfiglib`) — the platform
+  configuration generator (`platform/hq_platform/cmake/configure.cmake`) reads
+  the product profile with it before anything is built
 
 ## Quick start
 
@@ -20,6 +26,30 @@ cd kitchen-led-controller
 source ${IDF_PATH}/export.sh
 idf.py build
 ```
+
+## Configuration: two Kconfig systems, one profile
+
+The build reads two configurations, and each has exactly one home:
+
+| Symbols | Declared in | Consumed by |
+|---------|-------------|-------------|
+| `CONFIG_HQ_*` — the platform component closure (OSAL, HAL, Wi-Fi, network, MQTT, provisioning, ThingsBoard, lifecycle gates) and the platform knobs (`OSAL_LOG_LEVEL`, `MONGOOSE_LOG_LEVEL`, `LITTLEFS_MALLOC_STRATEGY_DEFAULT`) | `platform/hq_platform/Kconfig` (read, never edited here) | `platform/hq_platform/cmake/configure.cmake`, which generates `hq_config.h` and `hq_config.cmake`; `cmake/hq_components.cmake` turns the closure into `EXTRA_COMPONENT_DIRS` |
+| `CONFIG_KLC_*` — product policy (lamp type and pins, PWM frequency/resolution, factory reset, telemetry/sync budgets, OTA tuning, provisioning AP mode) plus the ESP-IDF symbols this product pins | `main/Kconfig.projbuild`, applied through `sdkconfig.defaults*` | the product components and `main/app_main.c` |
+
+The single source of truth for the platform side is
+`defconfig/kitchen_led_controller.defconfig`, selected by `HQ_DEFCONFIG` in the
+root `CMakeLists.txt`.  A component disabled there is never offered to ESP-IDF,
+so none of its sources is compiled; a component the product *requires* while
+the defconfig disables it fails at configure time with a message naming the
+symbol and the missing dependency
+(`platform/hq_platform/scripts/validate_config.py`).  Symbols the platform
+Kconfig does not know (the `CONFIG_KLC_*` and ESP-IDF names recorded in the
+defconfig) are ignored by that generator and applied by ESP-IDF from
+`sdkconfig.defaults*`.
+
+`idf.py menuconfig` therefore only shows the product/ESP-IDF half.  To change
+the platform component closure, edit the defconfig; to change product policy,
+edit `main/Kconfig.projbuild` and the defaults files.
 
 ## Boot sequence
 
@@ -98,8 +128,23 @@ standard flash/monitor loop).
 ## Platform submodule
 
 `platform/hq_platform` is pinned to commit
-`0726ba98255f27fa8146f57c6af58526cf85ea6e`.
-To bump the platform, update the submodule in a dedicated MR.
+`0726ba98255f27fa8146f57c6af58526cf85ea6e` (the same commit
+`git submodule status` reports).  The platform provides the layered component
+tree this product builds against:
+
+```
+platform/hq_platform/src/core/          hq_osal, hq_storage, hq_app_services
+platform/hq_platform/src/hal/           hq_hal
+platform/hq_platform/src/io/            hq_input
+platform/hq_platform/src/connectivity/  hq_wifi, hq_mongoose, hq_mqtt,
+                                        hq_net, hq_wifi_provisioning
+platform/hq_platform/src/integrations/  hq_integration (header-only contract),
+                                        hq_thingsboard
+```
+
+To bump the platform, update the submodule in a dedicated MR and update this
+pin line in the same change; `scripts/ci/check_migration_gates.py` fails when
+the two disagree.
 
 ## Repository structure
 
@@ -108,8 +153,12 @@ components/          12 product components: app_config, app_state,
                      device_identity, factory_reset, lamp_control, lamp_fs,
                      mqtt_cfg, network_manager, ota_manager, tb_application,
                      tb_provisioning, wifi_provisioning_manager
-main/                ESP-IDF application entry point
-platform/hq_platform Git submodule — OSAL, Mongoose, Wi-Fi, ThingsBoard
+main/                ESP-IDF application entry point and product Kconfig
+defconfig/           kitchen_led_controller.defconfig — the platform component
+                     closure the root project builds
+cmake/               klc_validate.cmake — product board and pin validation
+platform/hq_platform Git submodule — OSAL, HAL, Wi-Fi, MQTT, ThingsBoard
+scripts/ci/          CI-side repository gates (source-level migration checks)
 scripts/thingsboard/ ThingsBoard helpers: provisioning, claiming, OTA deploy,
                      device reset, payload generation, REST client
 scripts/manufacturing/, scripts/server/
@@ -118,7 +167,9 @@ scripts/manufacturing/, scripts/server/
                      there today
 server/              Local ThingsBoard Docker Compose stack; its helper
                      scripts live in server/scripts/
-tests/               Host-side unit and integration tests
+tests/               Host-side unit and integration tests (12 CMake projects
+                     in the CI matrix) plus the on-target scripts under
+                     tests/ota and the opt-in ThingsBoard suite
 CMakeLists.txt       Root project
 partitions.csv       OTA-capable partition table
 sdkconfig.defaults   WROOM-32D build defaults
@@ -126,17 +177,21 @@ sdkconfig.defaults   WROOM-32D build defaults
 
 ## Targets
 
-The table records the build evidence gathered in the pre-migration audit
-(`docs/CLEANUP_INVENTORY.md` §7); it is **not** a production-readiness claim.
+The table records the evidence gathered for the migration
+(`docs/MIGRATION_PLAN.md` §6, `docs/CLEANUP_INVENTORY.md` §11); it is **not**
+a production-readiness claim — no Secure Boot, flash-encryption or
+manufacturing step has been executed (`docs/PRODUCTION_SECURITY.md`,
+`FIRMWARE_PRODUCTION_READINESS_PLAN.md` stage 8 are documentation only).
 
 | Target          | Status |
 |-----------------|--------|
-| ESP32-WROOM-32D | Primary target, built from `sdkconfig.defaults`: configure and build verified, flashed and booted on a WROOM-32D. OTA boot confirmation and rollback were exercised on the board with `tests/ota/hil_boot_confirm.py` (TASK-414, `TESTING.md` §8.1); provisioning and claiming were **not** exercised |
-| ESP32-S3        | `sdkconfig.defaults.esp32s3` profile: configure **and build** verified, not hardware-verified |
-| ESP32-C6        | `sdkconfig.defaults.esp32c6` profile: **configure only** — the build was not run, and it is not hardware-verified |
+| ESP32-WROOM-32D | Primary target, built from `sdkconfig.defaults`: `idf.py fullclean && idf.py build` verified, flashed and booted on a WROOM-32D (`--> online`, 0 backtraces). OTA boot confirmation across a reboot and bootloader rollback after a pre-`ONLINE` gate failure were exercised on the board with `tests/ota/hil_boot_confirm.py` (L5, `TESTING.md` §8.1). Provisioning portal, claiming and server-side RPC were **not** exercised end to end |
+| ESP32-S3        | `sdkconfig.defaults.esp32s3` profile: configure **and build** verified; no S3 board, so no hardware verification |
+| ESP32-C6        | `sdkconfig.defaults.esp32c6` profile: **configure only**. The build fails in the pinned platform: `platform/hq_platform/src/connectivity/hq_mongoose/mongoose.h` includes `soc/rtc_cntl_reg.h`, which ESP-IDF 5.5.4/5.5.5 ships only for the Xtensa targets. Not hardware-verified |
 
 Neither the S3 nor the C6 profile selects its own lamp type, so both inherit
-the base RGB selection; the intended pins for those boards are still undecided.
+the base RGB selection; the intended pins for those boards are still undecided
+(`docs/CLEANUP_INVENTORY.md` §5.2).
 
 ## License
 

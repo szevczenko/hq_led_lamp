@@ -806,30 +806,115 @@ Acceptance:
 * Each inventory action is completed or explicitly deferred with a reason;
   no unresolved item is silently deleted.
 
+Completion (TASK-416): the section 6 table is green with the exceptions it
+records (the C6 build is a pinned-platform defect, so the C6 profile stays
+configure-only).  `.github/workflows/build.yml` builds the product profile from
+`defconfig/` with `idf.py fullclean && idf.py build`, installs `kconfiglib` in
+both jobs, runs the 12 host projects with the broker regression and runs the
+new source-level gates (`scripts/ci/check_migration_gates.py`).
+`docs/CLEANUP_INVENTORY.md` §11 records the L7 outcome of every deferred item:
+`C-52` closed (CI hardened), `C-53` closed (agent definitions updated),
+`C-07`/`C-10`/`C-47` documentation pass done, and the security/claiming/board
+decisions (`C-43`-`C-44`, `C-48`, `C-50`, `C-05`, `C-28`, `C-23`) left
+deferred with owner, reason and required validation.
+
 ## 6. Final acceptance checklist
 
 Run from the `hq_led_lamp` repository root, excluding `platform/`, `build*/`,
-`server/`:
+`server/`.  The status column is the **L7 (TASK-416)** verification at
+`hq_led_lamp@5972c3c` + L7 changes, submodule
+`platform/hq_platform@0726ba98255f27fa8146f57c6af58526cf85ea6e`; the evidence
+per item follows the table.  `scripts/ci/check_migration_gates.py` automates
+items 1-6, 8 (project list), 10 and the profile/CI half of 7 and runs in CI, so
+a regression re-opens the item instead of being silently accepted.
 
-1. `grep -R "thingsboard_name" main components tests scripts` → no hits.
-2. `grep -R -E "src/(osal|thingsboard|mongoose|wifi/|wifi_provisioning|hal/include|hq_net|hq_app_services|hq_storage|hq_input)"` → no hits.
-3. `grep -R "CONFIG_WIFI_HTTP_PROVISIONING" sdkconfig.defaults*` → no hits.
-4. `grep -R -E "(REQUIRES|REQUIRES_|PRIV_REQUIRES).*\b(osal|thingsboard|mongoose|wifi_provisioning|wifi)\b" main components` → no hits
-   (`hq_osal`, `hq_thingsboard`, … are the only accepted names).
-5. `grep -R "APP_OWNER_THINGSBOARD\|HQ_APP_OWNER_THINGSBOARD"` → no hits.
-6. `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` in all three
-   `sdkconfig.defaults*` files; `osal_ota_confirm_running_image()` called
-   after `ONLINE` only.
-7. `idf.py fullclean && idf.py build` succeeds for `esp32`; the S3/C6
-   defaults files still configure (`idf.py -DIDF_TARGET=esp32s3 reconfigure`).
-8. Every host test project configures, builds and passes
-   `ctest --output-on-failure`.
-9. A negative defconfig test fails at configure time with a message naming
-   the symbol and the missing dependency.
-10. `git submodule status` and the README state the same platform commit.
-11. The OTA rollback HIL procedure of L5 passes.
-12. `docs/CLEANUP_INVENTORY.md` records cleanup evidence, completed actions and
-    any remaining decisions or deferred checks.
+| # | Item | Status |
+| --- | --- | --- |
+| 1 | `grep -R "thingsboard_name" main components tests scripts` → no hits | ✅ |
+| 2 | `grep -R -E "src/(osal|thingsboard|mongoose|wifi/|wifi_provisioning|hal/include|hq_net|hq_app_services|hq_storage|hq_input)"` → no hits | ✅ |
+| 3 | `grep -R "CONFIG_WIFI_HTTP_PROVISIONING" sdkconfig.defaults*` → no hits | ✅ |
+| 4 | No pre-migration component name in a `REQUIRES` line under `main`/`components` | ✅ |
+| 5 | `grep -R "APP_OWNER_THINGSBOARD\|HQ_APP_OWNER_THINGSBOARD"` → no hits | ✅ |
+| 6 | `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` in all three defaults files; the OSAL confirmation runs after `ONLINE` only | ✅ |
+| 7 | `idf.py fullclean && idf.py build` for `esp32`; S3 and C6 profiles still configure | ✅ (esp32 build, S3 configure+build, C6 **configure only** — the C6 build fails in the pinned platform, see below) |
+| 8 | Every host test project configures, builds and passes `ctest --output-on-failure` | ✅ 12/12 projects, 18/18 CTest entries |
+| 9 | A negative defconfig fails at configure time naming the symbol and the missing dependency | ✅ (see below) |
+| 10 | `git submodule status` and the README state the same platform commit | ✅ `0726ba9` |
+| 11 | The OTA rollback HIL procedure of L5 passes | ✅ on the attached ESP32 (`/dev/ttyUSB1`): confirmation across a reboot and rollback after a pre-`ONLINE` gate failure |
+| 12 | `docs/CLEANUP_INVENTORY.md` records cleanup evidence, completed actions and the remaining decisions/deferred checks | ✅ inventory §11 |
+
+**1-6. Source-level gates.**  `python3 scripts/ci/check_migration_gates.py`
+reports `== 0 failure(s)` for all of them (retired device-document member,
+retired platform paths, retired provisioning symbols, retired component names
+in `REQUIRES`, retired state-machine owner, and the product OTA
+boot-confirmation API).  Item 3 as literally written (`grep -R
+"CONFIG_WIFI_HTTP_PROVISIONING" sdkconfig.defaults*`) still matches the three
+explanatory comments that say the symbols *no longer exist*; the gate matches
+`CONFIG_WIFI_HTTP_PROVISIONING[A-Z_]*=` (an assignment) instead, which is what
+the item is about, and finds none.  Item 6 also verifies that
+`osal_ota_confirm_running_image()` is called only from
+`components/ota_manager/ota_boot_confirm.c`, and that the adapter calls
+`osal_ota_needs_confirmation()` before it, from the supervisor's `ONLINE`
+branch in `main/app_main.c`.  A seeded regression in a scratch clone (a
+`thingsboard_name` string, an OSAL confirm call in `main/app_main.c`, a
+mismatched README pin) turns the corresponding gates red.
+
+**7. Builds.**  `idf.py fullclean && idf.py build` for `esp32` passes
+(`kitchen_led_controller.bin` `0x118de0`, 37% of the smallest OTA slot free;
+one submodule-only warning).  The configure log lists exactly the product
+profile: `hq_osal;hq_hal;hq_storage;hq_app_services;hq_input;hq_wifi;
+hq_mongoose;hq_mqtt;hq_net;hq_integration;hq_thingsboard;hq_wifi_provisioning`.
+`idf.py -DIDF_TARGET=esp32s3 build` passes.  `idf.py -DIDF_TARGET=esp32c6
+reconfigure` passes, but the C6 **build does not**: `platform/hq_platform/src/
+connectivity/hq_mongoose/mongoose.h` includes `soc/rtc_cntl_reg.h`, which
+ESP-IDF ships only for the Xtensa targets.  That is a platform defect at the
+pinned commit (it failed identically before the migration, `CLEANUP_INVENTORY`
+§6.1.7), not a product regression; the C6 profile stays configure-only and is
+not production-ready (`README.md` "Targets", `CLEANUP_INVENTORY` §5.2).
+
+**8. Host matrix.**  All 12 CI projects configure, build and pass: 18/18 CTest
+entries (`lamp_control` 1, `app_config` 2, `app_state` 1, `device_identity` 1,
+`lamp_fs` 1, `mqtt_cfg` 2, `network_manager` 1, `network_manager/concurrency` 1,
+`tb_application` 3, `wifi_provisioning_manager` 2, `ota_manager` 2,
+`factory_reset` 1).  `tests/tb_application` also passes in RGB mode
+(`-DCMAKE_C_FLAGS=-DCONFIG_KLC_LAMP_TYPE_RGB=1`), and its broker regression
+passes against a local broker (`TB_IT_MQTT_URL=mqtt://127.0.0.1:1884`); with no
+broker it exits 77 and `ctest` reports **Skipped**, never Passed.
+`python3 server/scripts/test_pki.py` passes (6 tests).  The pinned platform
+suite (`tb_tests`) passes 79/79.
+
+**9. Negative defconfig.**  The product profile with `CONFIG_HQ_NET` removed
+fails at configure time (`cmake -S platform/hq_platform -B <dir>
+-DHQ_DEFCONFIG=<negative>` exits 1) with `Invalid configuration:` followed by
+`CONFIG_HQ_MQTT=y depends on HQ_OSAL && HQ_NET && HQ_MQTT_BACKEND_MONGOOSE;
+unmet: CONFIG_HQ_NET=n.` — the symbol and the missing dependency.  The
+platform's own negative fixtures (`tests/config_negative/`, nine cases) are
+exercised by `platform/hq_platform/scripts/check_profiles.sh`.
+
+**11. OTA HIL (L5 procedure, `TESTING.md` §8.1).**  Run on the attached
+ESP32-WROOM-32D:
+
+* *Confirmation across a reboot*: the staged image
+  (`0.1.2-l7`, `ota_1`) booted once in `PENDING_VERIFY`, reached
+  `sync --sync-complete(integration)--> online`, and only then logged
+  `[osal_ota] Running OTA image confirmed` / `[ota_boot] Running OTA image
+  confirmed`; the next boot reported `already confirmed` and reached `ONLINE`
+  again without a second confirmation or a rollback.
+  `hil_boot_confirm.py check --expect confirm` → 0 failures;
+  `... --expect reboot` → 0 failures.
+* *Rollback after a pre-`ONLINE` gate failure*: an image built with
+  `APP_CONFIG_SCHEMA_VERSION 3` (`0.1.3-l7-bad`, `ota_1`) booted in
+  `PENDING_VERIFY`, failed the configuration gate
+  (`device.json unavailable: -7 (ERR_MIGRATION)` → `configuration
+  --config-fail--> safe-off`), never reached `ONLINE` and was never confirmed;
+  after the reset the bootloader selected the previous slot again (0.1.1 in
+  `ota_0`).  `... --expect rollback` → 0 failures.
+* No `Backtrace:` and no `Guru Meditation` in either capture.
+
+Not covered by that procedure and **not** claimed as passed: a real OTA
+download from ThingsBoard (stage 9 of
+`FIRMWARE_PRODUCTION_READINESS_PLAN.md`), the provisioning portal on target,
+ThingsBoard PE claiming, and any server-side RPC round trip.
 
 ## 7. Risks and open questions
 
