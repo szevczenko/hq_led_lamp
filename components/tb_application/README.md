@@ -68,6 +68,61 @@ example (`platform/hq_platform/examples/common/thingboard_rgb_lamp.c`)
 demonstrates.  No MQTT/TLS code lives here; the transport is owned by the
 platform.
 
+## Integration contract: `hq_integration.h` is evaluated and NOT adopted (L6)
+
+TASK-415 evaluated the integration-neutral platform contract
+(`platform/hq_platform/src/integrations/hq_integration/include/hq_integration.h`,
+implemented for ThingsBoard by
+`platform/hq_platform/src/integrations/hq_thingsboard/tb_integration.c`)
+against what this component needs on the broker boundary.  **Decision: no
+`hq_integration_*` API is adopted here; every `tb_*` call below stays
+direct.**  No behavior-only refactor was made: the component source is
+unchanged by L6.
+
+Where the direct ThingsBoard glue stays and why:
+
+| Direct call (kept) | Published/observed on the broker | Why the contract has no equivalent |
+| --- | --- | --- |
+| `tb_client_init` / `tb_client_connect` / `tb_client_disconnect` / `tb_client_deinit` / `tb_client_update_credentials` in `main/app_main.c`, plus the `tb_client_t *` handle this component is configured with | the single ThingsBoard session | `hq_integration_init()` owns the same `tb_client` singleton. The product session already owns it — verified-TLS apply (`mqtt_cfg`), `device_identity`, bootstrap enrollment (`tb_provisioning`), credential rotation after enrollment, the OTA glue and the supervisor connect/disconnect callbacks all hang off that handle — and `tb_client_init()` rejects a second client, so `hq_integration_init()` fails with `HQ_INTEGRATION_ERR_TRANSPORT` while the product session is up. |
+| `tb_state_sync_init` + `tb_state_sync_register_rpc_handler` + `tb_state_sync_on_connected` / `_on_disconnected` / `_poll` / `_is_synchronized` / `_get_state` / `_record_state` / `_note_state_change` / `_set_output_suspended` / `_deinit` | desired-state request/response on `v1/devices/me/attributes/request/<id>` and `v1/devices/me/attributes/response/+`, updates on `v1/devices/me/attributes` | The contract has no desired-state sync API at all (migration plan §7). The whole product policy — one request for both keys, per-session attempt tokens, complete-valid-state-only application, bounded retry/backoff, fail-off on every rejection — lives in this engine. This is exactly the "keep `tb_attributes` / `tb_state_sync`" case of the plan. |
+| `tb_attributes_send_json` | `v1/devices/me/attributes` (applied state after every synchronized change) | `hq_integration_publish_state()` maps device state onto the **telemetry** channel only (`tb_telemetry_send_json`). There is no contract operation for the applied-attribute channel, so adopting it would silently drop the publications dashboards and rule chains read. |
+| `tb_telemetry_send_json` | `v1/devices/me/telemetry` (the six-field health record) | Equivalent in isolation (`hq_integration_publish_state()` publishes the same document to the same topic), but it is unusable without `hq_integration_init()` and it cannot be mixed with the direct path. Adopting it alone would be a behavior-only refactor with no benefit. |
+| `tb_rpc_respond` and `tb_state_sync_respond_rpc_error` | `v1/devices/me/rpc/response/<id>` | `hq_integration_on_command()` installs the *same* single global server-RPC subscription (`tb_rpc_subscribe_server()`) and answers through the same `tb_rpc_respond()`; the platform allows one server-RPC callback per client, so a second owner takes the topic away from `tb_state_sync`. Adopting it would replace the product's per-method dispatcher that also answers `unknown method`, bounds method/payload lengths and records the applied state — a behavior change, not a refactor. |
+| `tb_client_is_connected` | transport state that gates SYNC | `hq_integration_status()` reports `HQ_INTEGRATION_CONNECTION_READY` as soon as the transport is connected, i.e. *before* a complete valid state has been synchronized, while `tb_application_is_synchronized()` must stay false in exactly that window (fail-off contract). The status API cannot drive the SYNC gate. |
+
+Broker-boundary evidence for this decision (and for the L5 wire contract it
+must preserve) is the executable `tests/tb_application/tb_integration_contract_test.c`
+(target `tb_integration_contract_tests`, part of the `tb_application` host
+project).  It runs this component next to the real platform adapter
+(`tb_integration.c`) on the platform MQTT double and asserts, per topic:
+
+* the session subscribes to `v1/devices/me/attributes`,
+  `v1/devices/me/attributes/response/+` and `v1/devices/me/rpc/request/+`, and
+  publishes one desired-state request plus one telemetry record on connect —
+  and never on the neutral `hq/v1/...` namespace, because the profile selects
+  the ThingsBoard integration;
+* the request carries `clientKeys` and `sharedKeys` in one operation, nothing
+  is applied before a complete valid response, and the applied state is
+  published on `v1/devices/me/attributes`;
+* the telemetry record keeps its six documented fields with `pwm_duty`
+  derived from the applied state;
+* an RPC reply is published on the request-correlated
+  `v1/devices/me/rpc/response/<id>` topic with `success`/`desired`/`applied`,
+  and the change also reaches `v1/devices/me/attributes`;
+* `hq_integration_init()`, `hq_integration_publish_state()` and
+  `hq_integration_on_command()` all return their "not usable here" error
+  codes while this component serves the session, and registering a second
+  server-RPC owner displaces the product dispatcher (no reply, no applied
+  state, no telemetry) — so the contract cannot compose with the product
+  path;
+* the connected-but-not-yet-synchronized window is where the product SYNC
+  gate is closed, which is the fact `HQ_INTEGRATION_CONNECTION_READY` cannot
+  express.
+
+Adopting the contract requires the platform to grow an equivalent desired-state
+sync API *and* multi-owner command dispatch.  That is a separate platform task;
+the migration plan (§7) marks L6 explicitly optional for this reason.
+
 ## Fail-off contract
 
 Every rejection path — invalid types/ranges, partial data, timeout,
@@ -115,9 +170,9 @@ while (running) {
 ## Tests
 
 Host mock tests live in `tests/tb_application` and compile the real
-platform `tb_attributes`/`tb_client`/`tb_rpc`/`tb_telemetry` sources against
-the platform's `mqtt_app` test double (the same harness as the platform's own
-`tb_tests`), with a lamp-control double:
+platform `tb_attributes`/`tb_client`/`tb_rpc`/`tb_telemetry`/`tb_integration`
+sources against the platform's `mqtt_app` test double (the same harness as
+the platform's own `tb_tests`), with a lamp-control double:
 
 ```sh
 cmake -S tests/tb_application -B tests/tb_application/build
@@ -125,8 +180,31 @@ cmake --build tests/tb_application/build
 ctest --test-dir tests/tb_application/build --output-on-failure
 ```
 
-Coverage: valid/partial/invalid data, oversized payloads, timeout,
-duplicate updates, stale/late callbacks, bounded retry/backoff, reconnect
-re-synchronization, the full server-RPC surface, and telemetry: JSON shape
-and values, connect/change/periodic triggers, applied `pwm_duty`, rate
-limits, disconnection suppression and secret exclusion.
+Two executables run from that project:
+
+* `tb_application_tests` — the behaviour suite.  Coverage: valid/partial/
+  invalid data, oversized payloads, timeout, duplicate updates, stale/late
+  callbacks, bounded retry/backoff, reconnect re-synchronization, the full
+  server-RPC surface, and telemetry: JSON shape and values, connect/change/
+  periodic triggers, applied `pwm_duty`, rate limits, disconnection
+  suppression and secret exclusion.
+* `tb_integration_contract_tests` — the L6 decision evidence (see
+  “Integration contract” above): the L5 broker contract pinned per topic
+  (subscriptions, desired-state request/response, applied attributes,
+  telemetry, correlated RPC replies, no neutral-contract topics) and the
+  proof that `hq_integration.h` has no equivalent for any of them while the
+  product session is the ThingsBoard owner.
+* `tb_broker_integration_tests` — the same three behaviours over a REAL MQTT
+  broker (real `mqtt_app`/Mongoose transport, this process acting as the
+  ThingsBoard server): connect publishes one desired-state request carrying
+  both scopes plus the connect telemetry record, the answer applies the state
+  and publishes it on the attribute topic, a shared-attribute update
+  re-applies and reports, and a server-side RPC is applied, answered on
+  `v1/devices/me/rpc/response/<id>` with `success`/`desired`/`applied`, and
+  also published as attribute + telemetry.  Needs `TB_IT_MQTT_URL`
+  (default `mqtt://127.0.0.1:1884`); without a broker it exits `77` and ctest
+  reports it as **Skipped**, never as a pass.
+
+Both also build in RGB mode
+(`-DCMAKE_C_FLAGS=-DCONFIG_KLC_LAMP_TYPE_RGB=1`), where the desired-state
+request carries `power,brightness,red,green,blue`.

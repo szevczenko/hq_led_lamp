@@ -34,10 +34,24 @@ jobs:
           submodules: recursive
 
       - name: Install host test dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake libssl-dev
+        run: sudo apt-get update && sudo apt-get install -y build-essential cmake libssl-dev mosquitto
+
+      - name: Start a local MQTT broker for the broker integration tests
+        run: |
+          set -euo pipefail
+          printf 'listener 1884 127.0.0.1\nallow_anonymous true\n' > /tmp/tb_it_mosquitto.conf
+          mosquitto -c /tmp/tb_it_mosquitto.conf -d
+          for _ in $(seq 1 20); do
+            if (echo > /dev/tcp/127.0.0.1/1884) 2>/dev/null; then exit 0; fi
+            sleep 0.5
+          done
+          echo "MQTT broker did not come up on 127.0.0.1:1884" >&2
+          exit 1
 
       - name: Build and run product host tests
         shell: bash
+        env:
+          TB_IT_MQTT_URL: mqtt://127.0.0.1:1884
         run: |
           set -euo pipefail
           projects=(

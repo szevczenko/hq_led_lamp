@@ -89,6 +89,40 @@ Checks the device-side ThingsBoard application:
 - telemetry shape, values, rate limiting, and secret exclusion,
 - OTA firmware hint handling.
 
+The project builds two executables; the second pins the L6 decision:
+
+- `tb_application_tests` — the behaviour checks above,
+- `tb_integration_contract_tests` — the L5 broker contract per topic
+  (`v1/devices/me/attributes`, `.../attributes/request/<id>`,
+  `.../telemetry`, `.../rpc/request/+`, `.../rpc/response/<id>`, and no
+  `hq/v1/...` topics) plus the evidence that the `hq_integration.h` contract
+  is not an equivalent replacement: it owns the `tb_client` singleton, maps
+  state publication onto telemetry only, installs a single global server-RPC
+  subscription that displaces the `tb_state_sync` dispatcher, and its
+  `READY` status is the connected transport rather than the applied desired
+  state.  See `components/tb_application/README.md` ("Integration contract")
+  for the recorded decision — no `hq_integration_*` API is adopted.
+
+A third binary is the real-broker regression for the same three behaviours
+(L6 acceptance). It needs an MQTT broker; the process plays the ThingsBoard
+server on its own connection:
+
+```bash
+printf 'listener 1884 127.0.0.1\nallow_anonymous true\n' > /tmp/klc_tb_it.conf
+mosquitto -c /tmp/klc_tb_it.conf -d
+TB_IT_MQTT_URL=mqtt://127.0.0.1:1884 \
+  ctest --test-dir /tmp/klc_tb_application --output-on-failure
+```
+
+Without a broker the test exits `77` and ctest reports it as **Skipped** — an
+unavailable broker is never reported as a pass. It asserts, over the real
+transport, that connect publishes one desired-state request (both scopes) plus
+the connect telemetry record, that answering the request applies the state and
+publishes it on the attribute topic, that a shared-attribute update re-applies
+and reports, and that a server-side RPC is applied, answered on
+`v1/devices/me/rpc/response/<id>` with `success`/`desired`/`applied`, and also
+published as attribute + telemetry.
+
 ### ThingsBoard application, RGB mode
 
 ```bash
