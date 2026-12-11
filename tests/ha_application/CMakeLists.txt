@@ -1,7 +1,8 @@
-# ha_application host tests (TASK-504)
+# ha_application host tests (TASK-504 / TASK-504A / TASK-505)
 #
-# Standalone POSIX host test project for the Home Assistant state-document
-# publisher (components/ha_application).  It follows the harness pattern of
+# Standalone POSIX host test project for the Home Assistant application
+# component (components/ha_application): the state-document publisher of
+# TASK-504 and the command side of TASK-504A.  It follows the harness pattern of
 # tests/tb_application: the production component is compiled together with the
 # REAL platform integration contract header (hq_integration.h, header-only, no
 # implementation is linked — the component reaches the implementation through
@@ -28,17 +29,37 @@
 #     suppresses the publish instead of emitting truncated JSON),
 #   - periodic (rate-limited), on-change and on-connect publication,
 #   - publication suppressed while disconnected, and while the integration does
-#     not report HQ_INTEGRATION_CONNECTION_READY,
-#   - the module never drives the lamp fail-off barrier (D8).
+#     not report HQ_INTEGRATION_CONNECTION_READY.
 #
-# Two executables, same sources, different serialization bound:
-#   ha_application_tests          the behaviour suite with the default
-#                                 HA_APPLICATION_STATE_MAX_BYTES (the whole
-#                                 document fits; the bounds test asserts it),
-#   ha_application_overflow_tests the same suite with an undersized bound
-#                                 (HA_APPLICATION_STATE_MAX_BYTES=64), which is
-#                                 how the overflow suppression path is reached
-#                                 without corrupting module state.
+# Coverage per the TASK-504A definition of done (ha_application_command_test.c):
+#   - valid / invalid / duplicate / oversized / out-of-range commands of both
+#     platform commands, with bounded payloads and strict types,
+#   - the D5 initial-state policy and the disconnect fail-off,
+#   - the fail-off barrier precedence (a latched barrier rejects a command),
+#   - the rate limit of command-triggered publications,
+#   - secret exclusion: no command payload, credential or certificate path ever
+#     reaches a response, a document or a log line.
+#
+# Coverage per the TASK-505 definition of done
+# (ha_application_conformance_test.c): the product's state document and command
+# handling are driven through the platform discovery templates of the dimmable
+# light (`{{ 'ON' if value_json.light.on else 'OFF' }}`,
+# `{{ value_json.light.brightness }}`, `set_light`, `set_brightness`) and the
+# answers are asserted to be the values those templates render, so the product
+# implements the platform contract without publishing a discovery document of
+# its own.
+#
+# Three executables on the two TASK-504 sources, plus one bound variant:
+#   ha_application_tests           the state-document suite at the default
+#                                  HA_APPLICATION_STATE_MAX_BYTES,
+#   ha_application_overflow_tests  the same suite with an undersized bound
+#                                  (HA_APPLICATION_STATE_MAX_BYTES=116), which is
+#                                  how the overflow suppression path is reached
+#                                  without corrupting module state,
+#   ha_application_command_tests   the TASK-504A command suite (first value:
+#                                  its own executable, so the suite can assert
+#                                  the exact ordering of the applied commands),
+#   ha_application_conformance_tests the TASK-505 conformance suite.
 #
 # Usage:
 #   cmake -S tests/ha_application -B <build-dir>
@@ -100,7 +121,21 @@ add_executable(ha_application_overflow_tests
     ${HA_APP_TEST_SOURCES}
 )
 
-foreach(target ha_application_tests ha_application_overflow_tests)
+# TASK-504A: the command side of the component, on the same harness.
+add_executable(ha_application_command_tests
+    ${CMAKE_CURRENT_LIST_DIR}/ha_application_command_test.c
+    ${HA_APP_TEST_SOURCES}
+)
+
+# TASK-505: conformance of the product state document and command handling with
+# the platform discovery templates of the dimmable light.
+add_executable(ha_application_conformance_tests
+    ${CMAKE_CURRENT_LIST_DIR}/ha_application_conformance_test.c
+    ${HA_APP_TEST_SOURCES}
+)
+
+foreach(target ha_application_tests ha_application_overflow_tests
+              ha_application_command_tests ha_application_conformance_tests)
   target_include_directories(${target} PRIVATE
     ${HA_APP_INCLUDE_DIR}
     ${HQ_INTEGRATION_INCLUDE_DIR}
@@ -156,6 +191,14 @@ set_tests_properties(ha_application_tests PROPERTIES
 add_test(NAME ha_application_overflow_tests COMMAND ha_application_overflow_tests)
 set_tests_properties(ha_application_overflow_tests PROPERTIES
     LABELS "unit;ha_application")
+add_test(NAME ha_application_command_tests COMMAND ha_application_command_tests)
+set_tests_properties(ha_application_command_tests PROPERTIES
+    LABELS "unit;ha_application")
+add_test(NAME ha_application_conformance_tests COMMAND ha_application_conformance_tests)
+set_tests_properties(ha_application_conformance_tests PROPERTIES
+    LABELS "unit;ha_application")
 
 message(STATUS "Tests: Building Home Assistant state document test (ha_application_tests)")
 message(STATUS "Tests: Building Home Assistant overflow suppression test (ha_application_overflow_tests)")
+message(STATUS "Tests: Building Home Assistant command test (ha_application_command_tests)")
+message(STATUS "Tests: Building Home Assistant discovery conformance test (ha_application_conformance_tests)")

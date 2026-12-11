@@ -123,7 +123,7 @@ change) — TASK-502/503A.
 | --- | --- | --- | --- |
 | 1 | `tb_client` session (connect/publish/subscribe) | `hq_integration_init()` / `_status()` / `_publish_state()` / `_on_command()` / `_deinit()` own the single MQTT session (`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:759–879`, `:881–911`) | **covered** (TASK-506) |
 | 2 | `tb_application` desired-state synchronization (`tb_state_sync`, shared attributes `power`/`brightness` authoritative) | **none** — Home Assistant has no desired-state synchronization; the platform HA profile disables the gate (`0ac5328:defconfig/smart_home_ha.defconfig:74`, `0ac5328:Kconfig:136–144`) | **gap** -> decision **D5** |
-| 3 | `tb_application` server-side RPC control (`setPower`, `setBrightness`, `setState`, `getState`, `setColor`) | one command handler on `hq_integration_on_command()` receiving `set_light` / `set_brightness`, answering on `.../cmd/<name>/res` (`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:629–714`) | **covered** by TASK-504A |
+| 3 | `tb_application` server-side RPC control (`setPower`, `setBrightness`, `setState`, `getState`, `setColor`) | one command handler on `hq_integration_on_command()` receiving `set_light` / `set_brightness`, answering on `.../cmd/<name>/res` (`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:629–714`) | **covered** by TASK-504A (§2.3b) |
 | 4 | `tb_application` telemetry record (`power`, `brightness`, `pwm_duty`, `connection_state`, `hardware`, `uptime_ms`) | `hq_integration_publish_state()` with the platform document `{"light":{"on":...,"brightness":...},"uptime_ms":...,"state":...}` plus the product members `pwm_duty` / `connection_state` (`0ac5328:src/integrations/hq_integration/include/hq_integration.h:421–477`) | **covered** by TASK-504 |
 | 5 | `tb_application_take_firmware_hint()` (`fw_*` shared attributes) | **none** — no Home Assistant equivalent | **gap**, part of **D3** |
 | 6 | `tb_provisioning` bootstrap enrollment + `/config/provisioning.json` | **none** — HA devices authenticate with an mTLS client certificate installed by the provisioning channel | **gap** -> **D6** (TASK-508) |
@@ -157,7 +157,7 @@ platform state document and nothing else. Its shape, bound and triggers:
 | Suppression | module connect glue **and** `hq_integration_status() == HQ_INTEGRATION_CONNECTION_READY`; nothing queued or retried while down | `ha_app_publish_document()` |
 | Integration access | a two-entry function-pointer table (`publish_state`, `status`) supplied at init, so the host test uses a double and the component never opens a transport | `ha_application_ops_t` |
 | Profile membership | `CMakeLists.txt` skips `idf_component_register()` unless `CONFIG_HQ_INTEGRATION_HOMEASSISTANT`, so the ThingsBoard image has no target for it | `components/ha_application/CMakeLists.txt` |
-| Fail-off | neither `lamp_control_force_inactive()` nor `lamp_control_release_fail_off()` is called (row 15; D8 belongs to TASK-504B) | asserted by `tests/ha_application` |
+| Fail-off (TASK-504) | `lamp_control_release_fail_off()` is never called (row 15; D8 belongs to TASK-504B); TASK-504A adds the D5 disconnect fail-off, see §2.3b | asserted by `tests/ha_application` |
 
 Implementation status and the one open gap:
 
@@ -180,6 +180,47 @@ Implementation status and the one open gap:
   HA-profile image remains buildable only after TASK-506 selects the
   per-profile `main/CMakeLists.txt` requirements. The component itself adds no
   new requirement to the ThingsBoard image and none outside the HA profile.
+
+### 2.3b The command side and the initial-state policy (TASK-504A)
+
+Row 3 above (the `tb_application` RPC control surface) is closed by the command
+handler of the same component; the D5 initial-state policy is implemented there
+as well. The product implements row 3 as one handler of the platform entity set,
+so the platform discovery bundle stays the single source of entity documents
+(row 15 / D2):
+
+| Item | Value | Where |
+| --- | --- | --- |
+| Handler | `ha_application_on_command()`, registered by the session with `hq_integration_on_command()`; unknown/over-long names are `UNHANDLED` (nothing published) | `ha_application.c` |
+| Commands | `set_light` (`{"payload":"ON"\|"OFF"}` or `{"on":true\|false}`) and `set_brightness` (`{"brightness":0..100}`) | same |
+| Bounds | name `HA_APPLICATION_COMMAND_NAME_MAX_LEN` (24), payload `HA_APPLICATION_COMMAND_PAYLOAD_MAX_BYTES` (256) — checked before parsing | same |
+| Validation | payload must be a JSON object; exact JSON types; integer brightness inside the discovered range; never clamped or truncated | `ha_app_parse_light()`, `ha_app_parse_brightness()` |
+| Apply | `lamp_control_apply_state()`; a success answer is built from the state the lamp reports afterwards | `ha_app_apply_command()` |
+| Answer | accepted `{"ok":true,"on":…,"brightness":…,"pwm_duty":…}`; duplicate `{"ok":true,"applied":false,…}`; rejected `{"ok":false,"error":"<fixed reason>"}` (+ `min`/`max` for the range) — published by the adapter on `.../cmd/<name>/res` | `ha_app_respond_*()` |
+| Rate limit | the handler publishes nothing: it marks a document due and `ha_application_poll()` emits it at most once per `HA_APPLICATION_COMMAND_PUBLISH_MIN_INTERVAL_MS` (250 ms) | `ha_application_poll()` |
+| D5 initial state | the module never energizes on its own, nothing is persisted, and `ha_application_has_applied_command()` reports whether a command has reached the lamp; `ha_application_on_disconnected()` forces the output inactive with `lamp_control_force_inactive()` | `ha_application_init()`, `_on_disconnected()`, `_has_applied_command()` |
+| Fail-off barrier | honoured, never bypassed: a command while it is latched is answered `{"ok":false,"error":"fail-off latched"}` and not applied (`LAMP_ERR_BLOCKED_BY_FAIL_OFF`); the module still never calls `lamp_control_release_fail_off()` (D8) | `ha_app_apply_command()` |
+| Secret exclusion | the module holds no configuration string, credential or certificate path; every reason is a fixed literal and no input is echoed | whole file, asserted by `tests/ha_application` |
+
+Implementation status for TASK-504A / TASK-505:
+
+* **Done and verified (host):** `tests/ha_application` runs four executables —
+  the state-document suite, the overflow variant, `ha_application_command_tests`
+  (valid, invalid, duplicate, oversized and out-of-range commands, the HA
+  ordering, the D5 initial state, the disconnect fail-off, the barrier
+  precedence, hardware failures, the publish rate limit, secret exclusion) and
+  `ha_application_conformance_tests` (the TASK-505 conformance: the published
+  document evaluated through the platform discovery templates and the platform
+  command payloads driven through the handler, with no product discovery
+  document).
+* **Done and verified (build closure):** the ThingsBoard-profile ESP32 build
+  passes; `ha_application` stays out of its closure; the component source
+  compiles for `xtensa-esp32-elf` with the ESP32 toolchain and the product
+  include paths (including the new `json` private requirement).
+* **The HA-profile ESP32 build gap is unchanged** (§2.3a): configuring
+  `-DHQ_PROFILE=homeassistant` still stops at `device_identity`'s
+  `REQUIRES hq_thingsboard` / `main`'s unconditional `REQUIRES`, which is
+  TASK-506's scope and reproduced identically at `f187b5b`.
 
 ### 2.4 The fail-off barrier as it stands (the D8 starting point)
 

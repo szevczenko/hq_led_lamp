@@ -783,7 +783,7 @@ static void test_publish_failure_keeps_the_cadence_bounded(void)
 /* Fail-off ownership (D8)                                                */
 /* --------------------------------------------------------------------- */
 
-static void test_module_never_drives_the_lamp_fail_off_barrier(void)
+static void test_module_never_releases_the_fail_off_barrier(void)
 {
     app_init(DEFAULT_PERIOD_MS);
     lamp_mock_set_applied(true, 40u);
@@ -797,9 +797,11 @@ static void test_module_never_drives_the_lamp_fail_off_barrier(void)
     app_deinit();
 
     /* D8: the HA profile releases the fail-off barrier only through the
-     * `mqtt_cfg` bridge (TASK-504B), never from the application layer. */
+     * `mqtt_cfg` bridge (TASK-504B), never from the application layer.  The
+     * module does latch the barrier on a disconnect (D5), which is why only the
+     * release count is pinned to zero here - the disconnect fail-off itself is
+     * the subject of the TASK-504A suite. */
     TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
-    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_force_inactive_calls());
     TEST_ASSERT_GREATER_THAN_UINT(0u, s_double.publish_calls);
 }
 
@@ -867,7 +869,7 @@ int main(void)
     RUN_TEST(test_integration_not_ready_suppresses_publication);
     RUN_TEST(test_status_failure_suppresses_publication);
     RUN_TEST(test_publish_failure_keeps_the_cadence_bounded);
-    RUN_TEST(test_module_never_drives_the_lamp_fail_off_barrier);
+    RUN_TEST(test_module_never_releases_the_fail_off_barrier);
     RUN_TEST(test_period_is_clamped_to_its_bounds);
 
     failures = UNITY_END();

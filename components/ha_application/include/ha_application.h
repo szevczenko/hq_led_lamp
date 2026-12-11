@@ -1,6 +1,7 @@
 /**
  * @file ha_application.h
- * @brief Home Assistant application logic: the state document (TASK-504)
+ * @brief Home Assistant application logic: the state document (TASK-504) and
+ *        the command side (TASK-504A)
  *
  * Normative public API of the product-owned Home Assistant application
  * component.  It is the HA counterpart of `tb_application`: Home Assistant has
@@ -56,6 +57,54 @@
  * operations table (#hq_integration_status()) and requires
  * #HQ_INTEGRATION_CONNECTION_READY.
  *
+ * Commands
+ * --------
+ * `hq_integration.h` documents the two commands of the platform dimmable
+ * light entity, and the platform adapter normalises the payload into a JSON
+ * object before the callback runs:
+ *
+ * | Command | Payload | Effect |
+ * | --- | --- | --- |
+ * | `set_light` | `{"payload":"ON"}` / `{"payload":"OFF"}` (Home Assistant's own payload) or `{"on":true\|false}` | switches the lamp |
+ * | `set_brightness` | `{"brightness":0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX}` | sets the brightness; 0 is off |
+ *
+ * #ha_application_on_command() is the handler registered with
+ * `hq_integration_on_command()`; it validates the payload (bounded length,
+ * exact JSON types, integer brightness inside the discovered range), applies
+ * an accepted state through lamp_control_apply_state() and always answers on
+ * `.../cmd/<name>/res`, so Home Assistant either sees the confirmed state or a
+ * reason.  Nothing is clamped: a value outside the range is rejected and the
+ * lamp keeps its state.
+ *
+ * The payload never reaches a log or the response: an accepted response
+ * carries only the applied `light.on` / `light.brightness` / `pwm_duty`
+ * values, and every rejection carries a fixed reason string.  No configuration
+ * string, credential or certificate path is available to this module at all, so
+ * a command can neither read nor echo a secret.
+ *
+ * Initial state (D5) and fail-off
+ * ------------------------------
+ * D5 keeps the "fail-off until the first valid command" policy: the lamp output
+ * stays inactive until the first complete valid command of the boot.  The
+ * posture is the one lamp_control_init() leaves behind (output inactive, no
+ * barrier latched) and this module never energizes anything on its own, so the
+ * only thing that can switch the lamp on is an accepted command; the
+ * #ha_application_has_applied_command() flag is the document-level statement of
+ * that.  Nothing is persisted, so a restart always comes up dark.
+ *
+ * #ha_application_on_disconnected() forces the output inactive on every
+ * transport loss (lamp_control_force_inactive()), which also latches the lamp
+ * fail-off barrier: a lamp that was on never survives a lost session, and a
+ * command that arrives while the session is down cannot re-energize it.
+ *
+ * The barrier is *not* lifted by this module: under the Home Assistant profile
+ * the only session-driven release is the `mqtt_cfg` bridge (D8 / TASK-504B),
+ * which lifts it once the verified session is connected.  A command that
+ * arrives while the barrier is still latched is answered with an error and not
+ * applied (#LAMP_ERR_BLOCKED_BY_FAIL_OFF), which is exactly the fail-off
+ * contract: the output stays off until the session that owns the lamp has
+ * proven itself.
+ *
  * Integration boundary
  * --------------------
  * The component never opens an MQTT connection, never names a broker topic and
@@ -64,8 +113,10 @@
  * supplied at init, so
  *
  *   - the HA session (`main/session_homeassistant.c`, TASK-506) passes
- *     `hq_integration_publish_state` / `hq_integration_status`, and
- *   - the host test passes a double and asserts the exact document.
+ *     `hq_integration_publish_state` / `hq_integration_status` and registers
+ *     #ha_application_on_command() with `hq_integration_on_command()`, and
+ *   - the host test passes a double and asserts the exact document and the
+ *     exact command responses.
  *
  * Threading
  * ---------
@@ -75,12 +126,16 @@
  *     thread-safe.  The operations table is invoked with the module lock
  *     released, so a publication can never deadlock against a publish
  *     callback of the integration.
+ *   - #ha_application_on_command() runs in the integration/transport context
+ *     (the MQTT event loop).  It neither blocks on the transport nor calls back
+ *     into the integration: it applies the lamp state and writes the response
+ *     buffer, and the state publication itself is deferred to the supervisor
+ *     through #ha_application_poll(), exactly like the platform
+ *     `smart_home_ha` example.
  *
- * @note The command surface (`set_light` / `set_brightness`) is TASK-504A and
- *       deliberately absent here: this component publishes state only.
- * @note The lamp fail-off barrier is never released here.  Under the Home
- *       Assistant profile the only session-driven release is the `mqtt_cfg`
- *       bridge (D8 / TASK-504B).
+ * @note This component never calls `lamp_control_release_fail_off()`: the only
+ *       session-driven release of the HA profile is the `mqtt_cfg` bridge
+ *       (D8 / TASK-504B).
  */
 
 #ifndef HA_APPLICATION_H
@@ -119,6 +174,61 @@ extern "C" {
 /** @brief Documented `state` / `connection_state` value of every published
  *         document (publication is suppressed while not ready). */
 #define HA_APPLICATION_CONNECTION_STATE_ONLINE "online"
+
+/* --------------------------------------------------------------------- */
+/* Command constants                                                      */
+/* --------------------------------------------------------------------- */
+
+/**
+ * @brief Upper bound (bytes, with NUL) of a command payload this module parses.
+ *
+ * The handler bounds every payload itself instead of trusting the integration:
+ * the contract promises a bounded JSON object, but a longer input is rejected
+ * before cJSON sees it (#HA_APPLICATION_COMMAND_PAYLOAD_MAX_BYTES - 1
+ * characters).  The platform adapter's own bound is larger, so this is the
+ * binding limit of the product.
+ */
+#define HA_APPLICATION_COMMAND_PAYLOAD_MAX_BYTES 256u
+
+/**
+ * @brief Upper bound (without NUL) of a command name this module accepts.
+ *
+ * Both platform command names are far shorter (`set_light`, `set_brightness`);
+ * a longer name cannot be one of them and is rejected before any comparison.
+ */
+#define HA_APPLICATION_COMMAND_NAME_MAX_LEN 24u
+
+/** @brief `set_light` command name of the platform light entity. */
+#define HA_APPLICATION_COMMAND_SET_LIGHT "set_light"
+
+/** @brief `set_brightness` command name of the platform light entity. */
+#define HA_APPLICATION_COMMAND_SET_BRIGHTNESS "set_brightness"
+
+/**
+ * @brief Minimum interval (ms) between two command-triggered state
+ *        publications.
+ *
+ * A command is answered immediately, but its state document is published by
+ * #ha_application_poll() (never from the transport thread) and at most once per
+ * interval.  A burst of commands from a misbehaving client therefore produces
+ * one publication per interval instead of one per command, and the last state
+ * still reaches Home Assistant one poll after the burst.
+ */
+#define HA_APPLICATION_COMMAND_PUBLISH_MIN_INTERVAL_MS 250u
+
+/**
+ * @brief Brightness a `set_light ON` command restores when the held brightness
+ *        is 0 (documented default of the policy).
+ *
+ * Switching on a lamp whose brightness is 0 would produce an "on" light that is
+ * electrically off, which Home Assistant cannot show, so the on command
+ * restores a usable brightness.  The profile may override the value through the
+ * product policy symbol CONFIG_KLC_DEFAULT_BRIGHTNESS_PERCENT (the ESP32
+ * build does; a configured 0 selects this default, because 0 cannot switch a
+ * lamp on).  This is the same rule the platform `smart_home_ha` example
+ * applies.
+ */
+#define HA_APPLICATION_DEFAULT_BRIGHTNESS_PERCENT 100u
 
 /**
  * @brief Bounded state-document serialization buffer size (bytes).
@@ -247,8 +357,13 @@ void ha_application_on_connected(void);
  * @brief Handle the loss of the integration session.
  *
  * Marks the module disconnected, so every later publication is suppressed at
- * the source until the next #ha_application_on_connected().  The lamp output
- * is not touched here (the D5 fail-off policy belongs to the profile).
+ * the source until the next #ha_application_on_connected(), and forces the lamp
+ * output inactive through lamp_control_force_inactive() (the fail-off contract
+ * of D5: whatever the lamp was showing, a lost session leaves it dark and
+ * latches the barrier).  A command that arrives afterwards is rejected with
+ * `fail-off latched` and never re-energizes the output; the barrier is lifted
+ * again only by the session owner (the `mqtt_cfg` bridge, D8 / TASK-504B), never
+ * by this module and never by a command.
  */
 void ha_application_on_disconnected(void);
 
@@ -268,9 +383,78 @@ void ha_application_on_state_applied(void);
  *
  * Called by the application loop (the supervisor's cadence).  Publishes at most
  * one document per `telemetry_period_ms` while connected and does nothing
- * otherwise; repeated calls are therefore harmless.
+ * otherwise; repeated calls are therefore harmless.  This is also the only
+ * place a command-triggered document is published: a command answer marks the
+ * document due, and the next poll publishes it (rate limited to
+ * #HA_APPLICATION_COMMAND_PUBLISH_MIN_INTERVAL_MS, and still at most once per
+ * `telemetry_period_ms`).
  */
 void ha_application_poll(void);
+
+/* --------------------------------------------------------------------- */
+/* Commands                                                               */
+/* --------------------------------------------------------------------- */
+
+/**
+ * @brief Command handler of the platform light entity.
+ *
+ * Registered by the profile session with `hq_integration_on_command()` (the
+ * `user_data` pointer is unused and may be NULL).  Handles `set_light`
+ * (`ON`/`OFF`, delivered as `{"payload":"ON"|"OFF"}` or `{"on":true|false}`)
+ * and `set_brightness` (`{"brightness":0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX}`)
+ * and always writes a response, which the integration publishes on
+ * `.../cmd/<name>/res`.
+ *
+ * Contract per command:
+ *   - the name and the payload are length-bounded before any parsing
+ *     (#HA_APPLICATION_COMMAND_NAME_MAX_LEN /
+ *     #HA_APPLICATION_COMMAND_PAYLOAD_MAX_BYTES); an oversized payload is
+ *     rejected with `payload too large`,
+ *   - the payload must be a JSON object with the documented members of the
+ *     exact JSON types; brightness must be an integer inside the discovered
+ *     range and is never clamped,
+ *   - an accepted command is applied through lamp_control_apply_state(); the
+ *     success response carries the state that was actually applied, so a
+ *     response never precedes the hardware,
+ *   - a rejected command leaves the lamp state unchanged (the output is off or
+ *     keeps its last accepted state, per the lamp fail-off contract),
+ *   - a duplicate of the currently applied state is answered `"applied":false`
+ *     and does not touch the hardware,
+ *   - a command while a fail-off barrier is latched is answered with
+ *     `fail-off latched` and not applied (#LAMP_ERR_BLOCKED_BY_FAIL_OFF),
+ *   - the command never lifts the fail-off barrier itself (D8): a rejected
+ *     command is retried by Home Assistant once the session owner released it.
+ *
+ * Runs in the integration/transport context: it never blocks on the transport,
+ * never calls back into the integration and never publishes a state document
+ * itself (the answer marks one due for #ha_application_poll()).
+ *
+ * @param[in]  command       The command being delivered (valid only now).
+ * @param[out] response_json Buffer receiving the JSON response.
+ * @param[in]  response_size Size of @p response_json in bytes.
+ * @param[in]  user_data     Unused (supplied to hq_integration_on_command()).
+ *
+ * @return #HQ_INTEGRATION_COMMAND_ACCEPTED for a command that was applied
+ *         (including the duplicate answer), #HQ_INTEGRATION_COMMAND_REJECTED
+ *         for every rejected command, and #HQ_INTEGRATION_COMMAND_UNHANDLED for
+ *         an unknown command name or a malformed callback argument (nothing is
+ *         published then, so a foreign entity's command is never answered with
+ *         a light response).
+ */
+hq_integration_command_result_t
+ha_application_on_command(const hq_integration_command_t *command,
+                          char *response_json, size_t response_size,
+                          void *user_data);
+
+/**
+ * @brief Has a complete valid command been applied since init()?
+ *
+ * The D5 initial-state flag: false until the first command was applied to the
+ * lamp, which is the document-level statement of "the output was not energized
+ * by anything but a command".  A disconnect does not clear it (the output is
+ * forced inactive, but the boot did receive its first command).
+ */
+bool ha_application_has_applied_command(void);
 
 /* --------------------------------------------------------------------- */
 /* State query                                                            */
