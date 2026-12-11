@@ -133,6 +133,8 @@
 
 #include <stdbool.h>
 #include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -155,74 +157,18 @@
 #include "ota_boot_confirm.h"
 #include "ota_manager.h"
 #include "sdkconfig.h"
-#include "tb_application.h"
-#include "tb_client.h"
+#include "session.h"
 #include "tb_provisioning.h"
 #include "wifi_provisioning_manager.h"
 
 static const char *TAG = "klc";
 
-static tb_client_t *s_tb_client;
-static atomic_bool s_tb_connected_pending;
-static bool s_tb_needs_provisioning;
-static tb_provisioning_config_t s_provisioning_config;
 static unsigned s_auth_reject_count;
 static bool s_reprovision_backoff_active;
 static uint32_t s_reprovision_retry_at_ms;
 
-static void thingsboard_on_connected(tb_client_t *client, void *user_data)
-{
-    (void)client;
-    (void)user_data;
-    /* Synchronization performs synchronous SUBSCRIBE calls.  Defer it to
-     * the supervisor task so the Mongoose event thread can process SUBACK. */
-    atomic_store_explicit(&s_tb_connected_pending, true,
-                          memory_order_release);
-}
-
-static void thingsboard_on_disconnected(tb_client_t *client,
-                                        tb_client_disconnect_reason_t reason,
-                                        void *user_data)
-{
-    (void)reason;
-    (void)user_data;
-    atomic_store_explicit(&s_tb_connected_pending, false,
-                          memory_order_release);
-    ota_manager_on_disconnected();
-    tb_application_on_disconnected(client);
-}
-
-static void thingsboard_on_connect_failure(
-    tb_client_t *client, tb_client_connect_failure_reason_t reason,
-    void *user_data)
-{
-    (void)reason;
-    (void)user_data;
-    atomic_store_explicit(&s_tb_connected_pending, false,
-                          memory_order_release);
-    tb_application_on_disconnected(client);
-}
-
-static void service_thingsboard_connection(void)
-{
-    if (!atomic_exchange_explicit(&s_tb_connected_pending, false,
-                                  memory_order_acq_rel))
-    {
-        return;
-    }
-
-    if (s_tb_client != NULL && tb_client_is_connected(s_tb_client))
-    {
-        tb_application_on_connected(s_tb_client);
-        if (!s_tb_needs_provisioning)
-        {
-            ota_manager_on_connected(s_tb_client);
-        }
-    }
-}
-
 /* --------------------------------------------------------------------- */
-/* ThingsBoard OTA glue                                                   */
+/* OTA glue                                                               */
 /* --------------------------------------------------------------------- */
 
 static void ota_on_event(ota_manager_event_t event, void *ctx)
@@ -231,12 +177,12 @@ static void ota_on_event(ota_manager_event_t event, void *ctx)
     switch (event)
     {
     case OTA_MANAGER_EVENT_STARTED:
-        tb_application_set_output_suspended(true);
+        session_set_output_suspended(true);
         (void)app_state_deliver(APP_EVENT_OTA_BEGIN, APP_OWNER_OTA);
         break;
     case OTA_MANAGER_EVENT_FAILED:
         (void)app_state_deliver(APP_EVENT_OTA_FAILED, APP_OWNER_OTA);
-        tb_application_set_output_suspended(false);
+        session_set_output_suspended(false);
         break;
     case OTA_MANAGER_EVENT_RESTARTING:
         (void)app_state_deliver(APP_EVENT_OTA_END, APP_OWNER_OTA);
@@ -358,11 +304,6 @@ static void init_ota_manager(const esp_app_desc_t *app)
  * now-credentialed station to TLS without a reboot.
  */
 static bool s_network_bringup_done;
-
-static int thingsboard_rssi(int *dbm)
-{
-    return network_manager_get_rssi(dbm);
-}
 
 #if CONFIG_KLC_FACTORY_RESET_ENABLE
 #define FACTORY_RESET_BLINK_COUNT 3u
@@ -835,24 +776,6 @@ static bool load_product_configuration(void)
 }
 
 /**
- * @brief Load and validate the broker/TLS configuration (TASK-110).
- *
- * @return true only when the broker/TLS document was accepted and applied.
- */
-static bool load_broker_tls_configuration(void)
-{
-    mqtt_cfg_status_t status = mqtt_cfg_load_and_apply();
-    if (status != MQTT_CFG_OK)
-    {
-        ESP_LOGE(TAG, "Broker/TLS configuration rejected: %d (%s)"
-                      " (output forced off, ThingsBoard blocked)",
-                 (int)status, mqtt_cfg_status_name(status));
-        return false;
-    }
-    return true;
-}
-
-/**
  * @brief Load the ThingsBoard access-token identity (TASK-111).
  *
  * @return true only when a validated identity is loaded and ready.
@@ -873,89 +796,51 @@ static bool load_device_identity(void)
     return true;
 }
 
-static bool initialize_thingsboard_client(const char *access_token,
-                                          const char *client_id,
-                                          const char *device_name)
+/**
+ * @brief Load the bootstrap provisioning document into session parameters.
+ *
+ * The document itself (`/config/provisioning.json`) stays product-owned: this
+ * is the only place it is read, and the values are handed to the session as
+ * plain strings.  The enrollment secret is never logged.
+ *
+ * @return the #tb_provisioning_status_t of the load; the caller keeps
+ *         reporting its documented name.
+ */
+static tb_provisioning_status_t load_bootstrap_provisioning(
+    session_bootstrap_t *bootstrap)
 {
-    tb_client_config_t configured = {
-        .on_connect = thingsboard_on_connected,
-        .on_disconnect = thingsboard_on_disconnected,
-        .on_connect_failure = thingsboard_on_connect_failure,
-    };
+    tb_provisioning_config_t provisioning;
+    tb_provisioning_status_t status;
 
-    if (mqtt_cfg_get_server_url(configured.server_url,
-                                sizeof(configured.server_url)) != MQTT_CFG_OK) {
-        ESP_LOGE(TAG, "Configured ThingsBoard server URL unavailable");
-        return false;
-    }
-    (void)snprintf(configured.access_token, sizeof(configured.access_token),
-                   "%s", access_token);
-    (void)snprintf(configured.client_id, sizeof(configured.client_id),
-                   "%s", client_id);
-    (void)snprintf(configured.device_name, sizeof(configured.device_name),
-                   "%s", device_name);
-
-    const int client_status = tb_client_init(&s_tb_client, &configured);
-    if (client_status != 0) {
-        ESP_LOGE(TAG, "ThingsBoard client initialization failed: %d",
-                 client_status);
-        return false;
+    memset(&provisioning, 0, sizeof(provisioning));
+    status = tb_provisioning_load(&provisioning);
+    if (status != TB_PROVISIONING_OK || bootstrap == NULL) {
+        return status;
     }
 
-    const tb_application_config_t application_config = {
-        .client = s_tb_client,
-        .sync_timeout_ms = CONFIG_KLC_THINGSBOARD_SYNC_TIMEOUT_MS,
-        .rssi_dbm = thingsboard_rssi,
-        .hardware = "ESP32",
-    };
-    tb_application_status_t application_status =
-        tb_application_init(&application_config);
-    if (application_status != TB_APPLICATION_OK) {
-        ESP_LOGE(TAG, "ThingsBoard application initialization failed: %d",
-                 (int)application_status);
-        tb_client_deinit(s_tb_client);
-        s_tb_client = NULL;
-        return false;
-    }
-    return true;
-}
-
-static void destroy_thingsboard_session(void)
-{
-    if (s_tb_client == NULL) {
-        return;
-    }
-    tb_application_deinit();
-    tb_client_disconnect(s_tb_client);
-    tb_client_deinit(s_tb_client);
-    s_tb_client = NULL;
+    (void)snprintf(bootstrap->device_name, sizeof(bootstrap->device_name),
+                   "%s", provisioning.device_name);
+    (void)snprintf(bootstrap->provision_key, sizeof(bootstrap->provision_key),
+                   "%s", provisioning.provision_device_key);
+    (void)snprintf(bootstrap->provision_secret,
+                   sizeof(bootstrap->provision_secret), "%s",
+                   provisioning.provision_device_secret);
+    return TB_PROVISIONING_OK;
 }
 
 /**
- * @brief Create the ThingsBoard client for the current mode (bootstrap
- *        provisioning or validated device identity).
+ * @brief Re-arm the session with the bootstrap document (re-enrollment).
+ *
+ * @return true only when the document loaded AND the session accepted the
+ *         parameters; the caller schedules the re-provisioning otherwise.
  */
-static bool create_thingsboard_session(void)
+static bool bootstrap_provisioning_available(void)
 {
-    const char *token = "provision";
-    const char *client_id = s_provisioning_config.device_name;
+    session_bootstrap_t bootstrap;
 
-    if (!s_tb_needs_provisioning &&
-        (device_identity_token(&token) != DEVICE_IDENTITY_OK ||
-         device_identity_client_id(&client_id) != DEVICE_IDENTITY_OK ||
-         token == NULL || client_id == NULL || token[0] == '\0' ||
-         client_id[0] == '\0'))
-    {
-        ESP_LOGE(TAG, "Validated ThingsBoard identity unavailable");
-        return false;
-    }
-
-    /* The server URL comes from the applied broker document. */
-    if (!load_broker_tls_configuration() ||
-        !initialize_thingsboard_client(token, client_id, client_id)) {
-        return false;
-    }
-    return true;
+    memset(&bootstrap, 0, sizeof(bootstrap));
+    return load_bootstrap_provisioning(&bootstrap) == TB_PROVISIONING_OK &&
+           session_begin_bootstrap(&bootstrap);
 }
 
 /**
@@ -973,19 +858,18 @@ static bool load_configuration(void)
         return false;
     }
 
-    s_tb_needs_provisioning = false;
+    session_bootstrap_t bootstrap;
     device_identity_status_t identity_status = device_identity_load();
     if (identity_status != DEVICE_IDENTITY_OK) {
         tb_provisioning_status_t provisioning_status =
-            tb_provisioning_load(&s_provisioning_config);
+            load_bootstrap_provisioning(&bootstrap);
         if (provisioning_status != TB_PROVISIONING_OK) {
             ESP_LOGE(TAG, "Device identity and bootstrap provisioning are "
                           "unavailable (%s)",
                      tb_provisioning_status_name(provisioning_status));
             return false;
         }
-        s_tb_needs_provisioning = true;
-        if (!create_thingsboard_session()) {
+        if (!session_begin_bootstrap(&bootstrap) || !session_load()) {
             ESP_LOGE(TAG, "Bootstrap ThingsBoard client initialization failed");
             return false;
         }
@@ -994,7 +878,7 @@ static bool load_configuration(void)
         return true;
     }
 
-    return create_thingsboard_session();
+    return session_load();
 }
 
 /* --------------------------------------------------------------------- */
@@ -1025,28 +909,27 @@ static bool connect_verified_tls(void)
         }
         s_reprovision_backoff_active = false;
     }
-    if (!s_tb_needs_provisioning && !device_identity_is_loaded()) {
+    if (!session_needs_bootstrap() && !device_identity_is_loaded()) {
         ESP_LOGE(TAG, "Device identity unavailable; ThingsBoard session "
                       "blocked, output stays off");
         return false;
     }
-    if (s_tb_client == NULL && !create_thingsboard_session()) {
+    if (!session_is_loaded() && !session_load()) {
         return false;
     }
 
-    mqtt_cfg_status_t status = mqtt_cfg_connect(NETWORK_CONNECT_TIMEOUT_MS);
-    if (status != MQTT_CFG_OK)
+    if (!session_connect())
     {
-        if (status == MQTT_CFG_ERR_AUTH_REJECTED && !s_tb_needs_provisioning) {
+        mqtt_cfg_status_t status = session_last_transport_status();
+        if (status == MQTT_CFG_ERR_AUTH_REJECTED && !session_needs_bootstrap()) {
             ++s_auth_reject_count;
             ESP_LOGW(TAG, "ThingsBoard credentials rejected (%u/%u)",
                      s_auth_reject_count,
                      (unsigned)CONFIG_KLC_AUTH_REJECT_REPROVISION_THRESHOLD);
             if (s_auth_reject_count >= CONFIG_KLC_AUTH_REJECT_REPROVISION_THRESHOLD) {
                 s_auth_reject_count = 0u;
-                if (tb_provisioning_load(&s_provisioning_config) == TB_PROVISIONING_OK) {
-                    destroy_thingsboard_session();
-                    s_tb_needs_provisioning = true;
+                if (bootstrap_provisioning_available()) {
+                    session_deinit();
                     ESP_LOGW(TAG, "Re-provisioning scheduled after auth rejection");
                 } else {
                     ESP_LOGE(TAG, "Bootstrap provisioning credentials unavailable");
@@ -1054,8 +937,8 @@ static bool connect_verified_tls(void)
             }
         }
         /* Bootstrap sessions are rebuilt by the next TLS attempt. */
-        if (s_tb_needs_provisioning) {
-            destroy_thingsboard_session();
+        if (session_needs_bootstrap()) {
+            session_deinit();
         }
         ESP_LOGE(TAG, "Verified TLS connect failed: %d (%s)"
                       " (output forced off, ThingsBoard session blocked)",
@@ -1063,36 +946,19 @@ static bool connect_verified_tls(void)
         return false;
     }
 
-    if (s_tb_needs_provisioning) {
-        tb_provisioning_status_t provisioning_status = tb_provisioning_enroll(
-            s_tb_client, &s_provisioning_config,
-            CONFIG_KLC_THINGSBOARD_PROVISION_TIMEOUT_MS);
-        if (provisioning_status != TB_PROVISIONING_OK ||
+    if (session_needs_bootstrap()) {
+        const char *reason = "";
+        if (!session_enroll(CONFIG_KLC_THINGSBOARD_PROVISION_TIMEOUT_MS,
+                            &reason) ||
             !load_device_identity()) {
             ESP_LOGE(TAG, "Bootstrap ThingsBoard enrollment failed: %s; "
                           "retry in %u ms",
-                     tb_provisioning_status_name(provisioning_status),
+                     reason,
                      (unsigned)CONFIG_KLC_REPROVISION_BACKOFF_MS);
-            destroy_thingsboard_session();
+            session_deinit();
             s_reprovision_backoff_active = true;
             s_reprovision_retry_at_ms =
                 osal_task_get_time_ms() + CONFIG_KLC_REPROVISION_BACKOFF_MS;
-            return false;
-        }
-        const char *token = NULL;
-        const char *client_id = NULL;
-        if (device_identity_token(&token) != DEVICE_IDENTITY_OK ||
-            device_identity_client_id(&client_id) != DEVICE_IDENTITY_OK ||
-            tb_client_update_credentials(s_tb_client, token, client_id) != 0) {
-            return false;
-        }
-        if (!load_broker_tls_configuration()) {
-            destroy_thingsboard_session();
-            return false;
-        }
-        s_tb_needs_provisioning = false;
-        status = mqtt_cfg_connect(NETWORK_CONNECT_TIMEOUT_MS);
-        if (status != MQTT_CFG_OK) {
             return false;
         }
     }
@@ -1131,7 +997,7 @@ static void supervise_iteration(void)
 
     (void)app_state_poll(); /* feed + drive bounded retries (single owner) */
 
-    service_thingsboard_connection();
+    session_poll();
 
     /* Provisioning outcome events (TASK-132/133): the platform fallback
      * controller owns the portal, the adapter stores its notifications and
@@ -1300,8 +1166,8 @@ static void supervise_iteration(void)
         break;
 
     case APP_STATE_SYNC:
-        tb_application_poll(s_tb_client);
-        if (tb_application_is_synchronized(s_tb_client))
+        session_app_poll();
+        if (session_is_synchronized())
         {
             (void)app_state_deliver(APP_EVENT_SYNC_COMPLETE,
                                     APP_OWNER_INTEGRATION);
@@ -1319,8 +1185,8 @@ static void supervise_iteration(void)
          * fails any earlier gate is never confirmed and the bootloader rolls
          * it back on the next reset. */
         (void)ota_boot_confirm_poll();
-        tb_application_poll(s_tb_client);
-        if (tb_application_take_firmware_hint())
+        session_app_poll();
+        if (session_take_firmware_hint())
         {
             ota_manager_request_check();
         }
@@ -1386,8 +1252,8 @@ static void supervise_iteration(void)
         {
             stop_provisioning();
         }
-        tb_application_poll(s_tb_client);
-        (void)tb_application_take_firmware_hint();
+        session_app_poll();
+        (void)session_take_firmware_hint();
         ota_manager_poll();
         break;
 

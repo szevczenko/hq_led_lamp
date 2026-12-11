@@ -47,8 +47,35 @@
 # (CONFIG_KLC_LED_PWM_GPIO etc.) come from the IDF-generated sdkconfig.h,
 # which is on every component's include path.
 
+# The integration session (`main/session.h`) is selected by the product
+# profile (TASK-503): the supervisor calls only the interface, so each profile
+# compiles exactly its own implementation and the ThingsBoard glue is not part
+# of the Home Assistant image.
+#
+# ESP-IDF evaluates this file once while expanding the component requirements,
+# before the generated Kconfig variables are loaded. cmake/configure.cmake
+# exports the generated fragment path in HQ_CONFIG_CMAKE, so the early pass
+# selects the same session source as the real build; an empty selection there
+# would drop the integration glue from the image.
+if(NOT DEFINED CONFIG_HQ_INTEGRATION_THINGSBOARD AND DEFINED ENV{HQ_CONFIG_CMAKE})
+    include("$ENV{HQ_CONFIG_CMAKE}")
+endif()
+
+if(CONFIG_HQ_INTEGRATION_THINGSBOARD)
+    set(KLC_SESSION_SRC "session_thingsboard.c")
+elseif(CONFIG_HQ_INTEGRATION_HOMEASSISTANT)
+    # TASK-506 adds session_homeassistant.c; until then the Home Assistant
+    # profile has no session source and is not buildable (TASK-502 gap note).
+    set(KLC_SESSION_SRC "")
+else()
+    message(FATAL_ERROR
+        "main: the product profile selects no integration session.\n"
+        "Enable exactly one of CONFIG_HQ_INTEGRATION_THINGSBOARD / "
+        "CONFIG_HQ_INTEGRATION_HOMEASSISTANT in the product defconfig.")
+endif()
+
 idf_component_register(
-    SRCS "app_main.c"
+    SRCS "app_main.c" ${KLC_SESSION_SRC}
     INCLUDE_DIRS "."
     REQUIRES lamp_control lamp_fs app_config network_manager mqtt_cfg
              device_identity app_state hq_osal wifi_provisioning_manager
