@@ -1,0 +1,120 @@
+# Kitchen LED Controller product profile — kitchen_led_controller_ha (TASK-502)
+#
+# Second product profile of this tree: the same core/Wi-Fi/provisioning/storage
+# closure as defconfig/kitchen_led_controller.defconfig, but it selects the
+# platform Home Assistant integration instead of the ThingsBoard one. The two
+# profiles are alternatives of the same source tree; the root CMakeLists.txt
+# selects one with the HQ_PROFILE cache variable (D7) and the ThingsBoard
+# profile stays the default until D1 closes.
+#
+#   -DHQ_PROFILE=thingsboard      -> defconfig/kitchen_led_controller.defconfig
+#   -DHQ_PROFILE=homeassistant    -> this file
+#
+# The platform closure of this file is complete and validated: configuring with
+# -DHQ_PROFILE=homeassistant reports
+#
+#   Components enabled:  hq_osal;hq_hal;hq_storage;hq_app_services;hq_input;
+#                        hq_wifi;hq_mongoose;hq_mqtt;hq_net;hq_integration;
+#                        hq_homeassistant;hq_wifi_provisioning
+#   Components disabled: hq_safety;hq_puzzle;hq_ota_http;hq_thingsboard;hq_cmd
+#
+# and cmake/klc_validate.cmake accepts the integration closure. The ESP-IDF
+# build of this image is gated on TASK-503/503A/506: the product components the
+# supervisor still wires (main/CMakeLists.txt, device_identity, tb_application,
+# tb_provisioning, ota_manager) require hq_thingsboard until the per-profile
+# session layer replaces them, and no product source changes in TASK-502. The
+# ThingsBoard profile stays the buildable default until then.
+#
+# The closure of this file is the single source of the hq_platform component
+# selection for the Home Assistant image: the root CMakeLists.txt points
+# HQ_DEFCONFIG here and derives EXTRA_COMPONENT_DIRS from the platform
+# component registry (cmake/hq_components.cmake), so a component disabled here
+# is absent from the build and cannot be requested by any product CMakeLists.txt.
+#
+# Components built: the platform core (hq_osal, hq_storage, hq_app_services,
+# hq_hal, hq_input), the Wi-Fi stack (hq_wifi, hq_mongoose,
+# hq_wifi_provisioning), the network service (hq_net with its Wi-Fi backend),
+# the MQTT client (hq_mqtt) and the Home Assistant integration
+# (hq_homeassistant) behind the header-only hq_integration contract.
+#
+# Not built, and explicitly disabled below because the platform defaults them
+# to y: the safety domain logic (HQ_SAFETY), the escape-room puzzle API
+# (HQ_PUZZLE) and the HTTP OTA transport (HQ_OTA_HTTP). The diagnostic CLI
+# (HQ_CMD) is disabled as well. The integration choice keeps ThingsBoard out
+# of the image — this product profile ships Home Assistant only, exactly like
+# the platform reference profile examples/smart_home_ha.
+#
+# HQ_OTA_HTTP stays disabled per D3 (deferred OTA under the HA profile:
+# documented manual serial flash, with boot confirmation and rollback retained
+# through the CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE symbol recorded below).
+# Re-enabling it is a decision change, not a profile tweak.
+#
+# Product policy symbols (KLC_*) are ESP-IDF Kconfig symbols declared in
+# main/Kconfig.projbuild and applied through sdkconfig.defaults*, which are
+# profile independent: the HA profile therefore keeps the same board, PWM,
+# factory-reset and partition rules, and cmake/klc_validate.cmake validates
+# them unchanged. The platform configuration generator does not read
+# Kconfig.projbuild.
+
+CONFIG_HQ_PLATFORM_POSIX=n
+CONFIG_HQ_PLATFORM_ESP=y
+
+# --- core / hal / io ------------------------------------------------------
+CONFIG_HQ_OSAL=y
+CONFIG_HQ_STORAGE=y
+CONFIG_HQ_APP_SERVICES=y
+CONFIG_HQ_HAL=y
+CONFIG_HQ_INPUT=y
+
+# --- domain and tools the product does not ship ---------------------------
+# CONFIG_HQ_SAFETY is not set
+# CONFIG_HQ_PUZZLE is not set
+# CONFIG_HQ_CMD is not set
+
+# --- connectivity ---------------------------------------------------------
+CONFIG_HQ_WIFI=y
+CONFIG_HQ_MONGOOSE=y
+CONFIG_HQ_NET=y
+CONFIG_HQ_NET_WIFI=y
+CONFIG_HQ_MQTT=y
+CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y
+# CONFIG_HQ_OTA_HTTP is not set
+
+# --- Wi-Fi provisioning (HTTP portal + captive DNS) -----------------------
+CONFIG_HQ_WIFI_PROVISIONING=y
+CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK=y
+CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS=2
+CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL="http://0.0.0.0:80"
+CONFIG_HQ_WIFI_PROVISIONING_DNS_URL="udp://0.0.0.0:53"
+CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS=2000
+
+# --- integration ----------------------------------------------------------
+# HQ_INTEGRATION is a choice: the two integrations are mutually exclusive, so
+# requesting both is rejected by the platform configuration validation
+# (scripts/validate_config.py, called from cmake/configure.cmake) with the
+# conflict named. HQ_THINGSBOARD follows the choice and must stay off here.
+CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y
+# CONFIG_HQ_INTEGRATION_THINGSBOARD is not set
+CONFIG_HQ_HOMEASSISTANT=y
+# CONFIG_HQ_THINGSBOARD is not set
+
+# --- lifecycle gates (product profile) ------------------------------------
+# NETWORK -> IP connectivity, PROVISIONING -> the HTTP portal saved a usable
+# credential, TLS -> the verified broker session is ready and the Home
+# Assistant discovery documents were published. There is no SYNC gate: it
+# waits for the ThingsBoard desired-state synchronization and the symbol
+# depends on HQ_THINGSBOARD, which this profile does not build (D5: the lamp
+# stays fail-off until the first valid Home Assistant command).
+CONFIG_HQ_APP_GATE_NETWORK=y
+CONFIG_HQ_APP_GATE_PROVISIONING=y
+CONFIG_HQ_APP_GATE_TLS=y
+# CONFIG_HQ_APP_GATE_SYNC is not set
+# CONFIG_HQ_APP_GATE_HEARTBEAT is not set
+
+# --- platform knobs -------------------------------------------------------
+CONFIG_OSAL_LOG_LEVEL=0
+CONFIG_MONGOOSE_LOG_LEVEL=2
+CONFIG_LITTLEFS_MALLOC_STRATEGY_DEFAULT=y
+
+# --- ESP-IDF symbol: recorded here, applied by sdkconfig.defaults --------
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

@@ -1,5 +1,92 @@
 # KLC configure-time validation — catches invalid PWM and GPIO settings before
 # any source file is compiled.
+#
+# The rules below are product rules, not profile rules: they apply to every
+# product profile of this tree (defconfig/kitchen_led_controller.defconfig and
+# defconfig/kitchen_led_controller_ha.defconfig, selected by HQ_PROFILE in the
+# root CMakeLists.txt). The KLC_* symbols they read are declared in
+# main/Kconfig.projbuild and applied through sdkconfig.defaults*, which no
+# profile touches, so both images are validated against the same board, PWM and
+# partition rules. A profile may not relax them.
+#
+# The file is included twice by the root CMakeLists.txt and each inclusion
+# validates what is available at that point:
+#
+#   * right after the platform configuration is loaded — the rules that only
+#     need the generated CONFIG_* values (the integration closure below). They
+#     run for every profile, including one whose product sources are not yet
+#     ready for it, so a wrong profile is reported as a configuration error and
+#     not as a build error;
+#   * after project() — the board/PWM/GPIO and partition-table rules, which
+#     read the ESP-IDF Kconfig values. The integration closure marks itself as
+#     done, so it is not repeated.
+
+# --- platform integration closure -------------------------------------------
+# Every product profile builds exactly one integration implementation behind the
+# header-only hq_integration contract: the ThingsBoard profile builds
+# hq_thingsboard (CONFIG_HQ_THINGSBOARD), the Home Assistant profile builds
+# hq_homeassistant (CONFIG_HQ_HOMEASSISTANT). The platform configuration
+# validation (platform/hq_platform/scripts/validate_config.py, run by
+# cmake/configure.cmake) already rejects a defconfig that requests two options
+# of the HQ_INTEGRATION choice; this check repeats the rule on the *generated*
+# configuration, so a configuration that reaches the product build with two
+# implementations enabled (or none) fails here with the conflict named instead
+# of producing an image whose integration layer depends on which symbol won
+# last.
+#
+# The guard names exactly the four symbols the rule reads, so the check is
+# skipped only when the configuration genuinely does not carry them (the second
+# inclusion after project(), where the closure is already validated, or a caller
+# that loaded no platform configuration at all) and never because an unrelated
+# umbrella symbol happens to be absent.
+if(NOT KLC_INTEGRATION_CLOSURE_VALIDATED AND
+   DEFINED CONFIG_HQ_THINGSBOARD AND
+   DEFINED CONFIG_HQ_HOMEASSISTANT AND
+   DEFINED CONFIG_HQ_INTEGRATION_THINGSBOARD AND
+   DEFINED CONFIG_HQ_INTEGRATION_HOMEASSISTANT)
+    set(KLC_INTEGRATION_CLOSURE_VALIDATED TRUE)
+    set(_klc_integrations "")
+    if(CONFIG_HQ_THINGSBOARD)
+        list(APPEND _klc_integrations hq_thingsboard)
+    endif()
+    if(CONFIG_HQ_HOMEASSISTANT)
+        list(APPEND _klc_integrations hq_homeassistant)
+    endif()
+
+    if(CONFIG_HQ_INTEGRATION_THINGSBOARD AND CONFIG_HQ_INTEGRATION_HOMEASSISTANT)
+        message(FATAL_ERROR
+            "KLC: the configuration enables both HQ_INTEGRATION_THINGSBOARD "
+            "and HQ_INTEGRATION_HOMEASSISTANT. HQ_INTEGRATION is a choice: a "
+            "product image builds exactly one integration "
+            "(CONFIG_HQ_INTEGRATION_THINGSBOARD=y with "
+            "CONFIG_HQ_INTEGRATION_HOMEASSISTANT=n, or the reverse). Select "
+            "one product profile (HQ_PROFILE) or fix the requested defconfig.")
+    endif()
+
+    list(LENGTH _klc_integrations _klc_integration_count)
+    if(NOT _klc_integration_count EQUAL 1)
+        message(FATAL_ERROR
+            "KLC: the configuration enables ${_klc_integration_count} "
+            "integration implementations (${_klc_integrations}); a product "
+            "image needs exactly one of hq_thingsboard / hq_homeassistant. "
+            "Select one product profile (HQ_PROFILE).")
+    endif()
+
+    if(CONFIG_HQ_INTEGRATION_THINGSBOARD AND NOT CONFIG_HQ_THINGSBOARD)
+        message(FATAL_ERROR
+            "KLC: HQ_INTEGRATION selects ThingsBoard but the "
+            "hq_thingsboard component symbol is disabled; the image would "
+            "contain no integration implementation.")
+    endif()
+    if(CONFIG_HQ_INTEGRATION_HOMEASSISTANT AND NOT CONFIG_HQ_HOMEASSISTANT)
+        message(FATAL_ERROR
+            "KLC: HQ_INTEGRATION selects Home Assistant but the "
+            "hq_homeassistant component symbol is disabled; the image would "
+            "contain no integration implementation.")
+    endif()
+
+    message(STATUS "KLC: integration closure OK (built: ${_klc_integrations}).")
+endif()
 
 if(NOT DEFINED CONFIG_KLC_LED_PWM_FREQUENCY_HZ OR
    NOT DEFINED CONFIG_KLC_LED_PWM_RESOLUTION_BITS)
