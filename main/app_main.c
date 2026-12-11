@@ -82,10 +82,26 @@
  *      connection: provisioning only ever hands control back to the
  *      NETWORK gate, never past it.
  *   8. The single re-enable transition for the lamp fail-off barrier is a
- *      successful verified MQTT/TLS connection (mqtt_cfg_connect(),
- *      TASK-110), consumed at the TLS gate.  A Wi-Fi connection alone, an
- *      invalid or missing identity, or any rejected broker/TLS
- *      configuration can never enable the output.
+ *      successful verified MQTT/TLS connection, consumed at the TLS gate: a
+ *      Wi-Fi connection alone, an invalid or missing identity, or any
+ *      rejected broker/TLS configuration can never enable the output.  Which
+ *      call performs it depends on which component owns the session (D8,
+ *      TASK-506A):
+ *        - ThingsBoard: mqtt_cfg_connect() (TASK-110) starts the transport
+ *          and releases the barrier inside it,
+ *        - Home Assistant: hq_integration owns the single session, so
+ *          mqtt_cfg_connect() is never called and the barrier is lifted by
+ *          the mqtt_cfg bridge, mqtt_cfg_release_for_external_session()
+ *          (TASK-504B), called by the TLS gate exactly when the integration
+ *          reports HQ_INTEGRATION_CONNECTION_READY (session up AND discovery
+ *          documents published) and BEFORE TLS_CONNECTED -> ONLINE is
+ *          declared.  A disconnect or any integration failure forces the
+ *          output inactive and sends the gate back (TLS_FAILED -> SAFE_OFF
+ *          with the bounded retry); the reconnect itself is the
+ *          integration's.
+ *      Either way the release only happens at the TLS gate: no state before
+ *      it (FILESYSTEM, CONFIGURATION, NETWORK, PROVISIONING) can energize
+ *      the lamp.
  *   9. OTA boot confirmation (TASK-414, migration plan L5) belongs to the
  *      OSAL.  init_ota_boot_confirm() runs osal_ota_init() once before the
  *      state machine starts, which only READS the running slot's boot state
@@ -180,12 +196,35 @@
 #define KLC_PROFILE_THINGSBOARD 0
 #endif
 
-/* The SYNC gate exists only while the platform declares it, i.e. while the
- * ThingsBoard integration (which owns a desired-state sync) is built. */
+#if defined(CONFIG_HQ_INTEGRATION_HOMEASSISTANT) && CONFIG_HQ_INTEGRATION_HOMEASSISTANT
+#define KLC_PROFILE_HOMEASSISTANT 1
+#else
+#define KLC_PROFILE_HOMEASSISTANT 0
+#endif
+
+/* HQ_APP_GATE_SYNC is the platform's desired-state-sync gate; it exists only
+ * while the integration that owns a synchronization (ThingsBoard) is built. */
 #if defined(CONFIG_HQ_APP_GATE_SYNC) && CONFIG_HQ_APP_GATE_SYNC
+#define KLC_PLATFORM_SYNC_GATE 1
+#else
+#define KLC_PLATFORM_SYNC_GATE 0
+#endif
+
+/* The supervisor's SYNC arm exists only for the profile that declares the gate
+ * (TASK-506A).  Home Assistant has no desired-state synchronization - the
+ * platform disables HQ_APP_GATE_SYNC in its HA profile and the platform
+ * `smart_home_ha` example has no SYNC stage - so the HA profile goes
+ * TLS -> ONLINE with no state in between. */
+#if KLC_PROFILE_THINGSBOARD && KLC_PLATFORM_SYNC_GATE
 #define KLC_HAS_SYNC_GATE 1
 #else
 #define KLC_HAS_SYNC_GATE 0
+#endif
+
+#if KLC_PROFILE_HOMEASSISTANT && KLC_PLATFORM_SYNC_GATE
+/* Home Assistant has no desired-state synchronization, so the supervisor has
+ * no SYNC arm; a profile that enables the gate anyway would wedge there. */
+#error "CONFIG_HQ_APP_GATE_SYNC must be disabled in the Home Assistant profile"
 #endif
 
 static const char *TAG = "klc";
@@ -901,24 +940,99 @@ static bool load_configuration(void)
 }
 
 /* --------------------------------------------------------------------- */
+/* Fail-off release (D8 / TASK-506A)                                       */
+/* --------------------------------------------------------------------- */
+
+#if KLC_PROFILE_HOMEASSISTANT
+/**
+ * @brief Release the lamp fail-off barrier for the platform-owned session.
+ *
+ * The HA-profile counterpart of the release inside `mqtt_cfg_connect()`: the
+ * platform integration owns the single MQTT session, so `mqtt_cfg` observes it
+ * instead of starting one.  `mqtt_cfg_release_for_external_session()`
+ * (TASK-504B) lifts the barrier only when all three of its preconditions hold
+ * — the broker document was validated and exported in this boot, the transport
+ * reports a connected session, and the applied `mqtt_config` snapshot is a
+ * verified one running exactly those exported parameters.
+ *
+ * Called by the TLS gate once `session_connect()` observed
+ * `HQ_INTEGRATION_CONNECTION_READY` (session up *and* the discovery documents
+ * published), i.e. immediately before TLS_CONNECTED -> ONLINE is declared, and
+ * never from anywhere else: no earlier gate and no other profile path can
+ * energize the lamp.
+ *
+ * A refusal is not a session error: the transport stays with the integration
+ * (the integration owns its own reconnect), the output is forced inactive and
+ * the gate falls back through TLS_FAILED, so a lamp that cannot prove a
+ * verified session for the exported parameters stays dark.
+ *
+ * @return true only when the barrier was lifted for a proven verified session.
+ */
+static bool release_fail_off_for_ready_session(void)
+{
+    const mqtt_cfg_status_t status = mqtt_cfg_release_for_external_session();
+    lamp_status_t lamp;
+
+    if (status == MQTT_CFG_OK)
+    {
+        ESP_LOGI(TAG, "Fail-off released for the verified Home Assistant "
+                      "session (integration READY, discovery published)");
+        return true;
+    }
+
+    if (status == MQTT_CFG_ERR_APPLY)
+    {
+        ESP_LOGE(TAG, "Fail-off release failed: %d (%s)",
+                 (int)status, mqtt_cfg_status_name(status));
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Fail-off release refused: %d (%s) (no connected "
+                      "verified session for the exported broker parameters)",
+                 (int)status, mqtt_cfg_status_name(status));
+    }
+
+    lamp = lamp_control_force_inactive();
+    if (lamp != LAMP_OK)
+    {
+        ESP_LOGE(TAG, "Fail-off could not force the output inactive: %d",
+                 (int)lamp);
+    }
+    return false;
+}
+#endif /* KLC_PROFILE_HOMEASSISTANT */
+
+/* --------------------------------------------------------------------- */
 /* Verified-TLS gate (TASK-110/111)                                        */
 /* --------------------------------------------------------------------- */
 
 /**
- * @brief Run the verified MQTT/TLS connect behind the identity gate.
+ * @brief Run the verified MQTT/TLS connect and release the fail-off barrier.
  *
  * Called only in the machine's TLS state (after the network gate passed).
  * The boot order contract (TASK-111) is enforced here:
  *
  *   1. IDENTITY gate — the ThingsBoard session may only be initialized
  *      with a validated identity (device_identity_is_loaded()).  A missing
- *      or invalid identity is fatal safe-off.
- *   2. VERIFIED-TLS gate (TASK-110) — mqtt_cfg_connect() drives one
- *      verified MQTT/TLS connection over the applied transport and is the
- *      single re-enable transition for the lamp fail-off barrier.
+ *      or invalid identity is fatal safe-off.  The Home Assistant profile
+ *      has no token record: its session validates the schema-2 `device.json`
+ *      `integration_id` and the broker document in `session_load()`.
+ *   2. VERIFIED-TLS gate (TASK-110) — the session drives one verified
+ *      MQTT/TLS connection: `mqtt_cfg_connect()` inside the ThingsBoard
+ *      session, `hq_integration_init()` + a wait for
+ *      `HQ_INTEGRATION_CONNECTION_READY` inside the Home Assistant one.
+ *   3. FAIL-OFF RELEASE (D8) — the single re-enable transition for the lamp
+ *      fail-off barrier, reached only after step 2 proved a verified session
+ *      and never from an earlier gate:
+ *        - ThingsBoard: inside `mqtt_cfg_connect()`,
+ *        - Home Assistant: `release_fail_off_for_ready_session()` through the
+ *          `mqtt_cfg` bridge, exactly when the integration reports READY.
+ *      A refused release is a gate failure: the output is forced inactive
+ *      and the machine cannot reach ONLINE.
  *
- * @return true when the verified TLS transport is established; the caller
- *         delivers TLS_CONNECTED / TLS_FAILED accordingly.
+ * @return true when the verified TLS transport is established AND the output
+ *         may be energized; the caller delivers TLS_CONNECTED / TLS_FAILED
+ *         accordingly.
  */
 static bool connect_verified_tls(void)
 {
@@ -992,10 +1106,25 @@ static bool connect_verified_tls(void)
 
     s_auth_reject_count = 0u;
 
+#if KLC_PROFILE_THINGSBOARD
     /* Valid identity + verified TLS: the ThingsBoard session is now ready
-     * to enter the existing synchronization state. */
+     * to enter the existing synchronization state.  The fail-off barrier was
+     * lifted inside mqtt_cfg_connect(). */
     ESP_LOGI(TAG, "Verified TLS connected with validated identity; "
                   "ThingsBoard session initialization allowed");
+#else
+    /* Home Assistant: the integration reported READY (session up and the
+     * discovery documents published), which is the only moment the barrier
+     * may be lifted (D8).  A refusal keeps the output off and fails the
+     * gate, so TLS_CONNECTED -> ONLINE is never declared on partial
+     * evidence. */
+    if (!release_fail_off_for_ready_session())
+    {
+        return false;
+    }
+    ESP_LOGI(TAG, "Verified TLS connected with validated identity; "
+                  "Home Assistant session ready for ONLINE");
+#endif
     return true;
 }
 
@@ -1182,6 +1311,13 @@ static void supervise_iteration(void)
              * retry budget is consumed. */
             break;
         }
+        /* TASK-506A: the gate covers BOTH halves of the HA connection -
+         * session_connect() waits for HQ_INTEGRATION_CONNECTION_READY and
+         * connect_verified_tls() then performs the READY-triggered fail-off
+         * release, so the barrier is never lifted by a gate that has not
+         * proven the verified session.  A failed or disconnected integration
+         * lands in the else-arm as TLS_FAILED -> SAFE_OFF with the bounded
+         * retry; the transport reconnect stays with the integration. */
         if (connect_verified_tls())
         {
             (void)app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT);
@@ -1210,9 +1346,11 @@ static void supervise_iteration(void)
 
     case APP_STATE_ONLINE:
         /* TASK-414: the OTA boot confirmation happens here and nowhere else.
-         * ONLINE is the first healthy state after sync, so an image that
-         * fails any earlier gate is never confirmed and the bootloader rolls
-         * it back on the next reset. */
+         * ONLINE is the first healthy state after a verified session, so an
+         * image that fails any earlier gate is never confirmed and the
+         * bootloader rolls it back on the next reset.  The confirmation is
+         * owned by the OSAL in BOTH profiles (TASK-506A keeps it unchanged
+         * for the HA profile, which has no OTA supervisor of its own). */
         (void)ota_boot_confirm_poll();
         session_app_poll();
 #if KLC_PROFILE_THINGSBOARD
@@ -1228,6 +1366,30 @@ static void supervise_iteration(void)
         {
             break;
         }
+#if KLC_PROFILE_HOMEASSISTANT
+        /* TASK-506A: the platform integration owns the session, so a lost or
+         * failed integration is the HA-profile "transport down".  The session
+         * has already forced the output inactive on the READY -> not-ready
+         * edge (session_poll() above); forcing it again here is idempotent
+         * and keeps the guarantee in this one place, and DISCONNECTED sends
+         * the machine back through the gates (SAFE_OFF + bounded retry) with
+         * the reconnect left to the integration. */
+        if (session_status() != SESSION_STATUS_READY)
+        {
+            lamp_status_t lamp = lamp_control_force_inactive();
+            if (lamp != LAMP_OK)
+            {
+                ESP_LOGE(TAG, "Fail-off could not force the output inactive: "
+                              "%d", (int)lamp);
+            }
+            if (app_state_current() == APP_STATE_ONLINE)
+            {
+                (void)app_state_deliver(APP_EVENT_DISCONNECTED,
+                                        APP_OWNER_MQTT);
+            }
+            break;
+        }
+#endif /* KLC_PROFILE_HOMEASSISTANT */
         if (!network_manager_is_connected())
         {
             (void)app_state_deliver(APP_EVENT_DISCONNECTED,
@@ -1309,6 +1471,35 @@ static void supervise(void)
         (void)osal_task_delay_ms(APP_SUPERVISE_PERIOD_MS);
     }
 }
+
+/*
+ * Supervisor test harness hook (TASK-506A).
+ *
+ * The host supervisor suite (`tests/app_state/supervisor_*`) compiles this
+ * very file and drives one supervisor iteration per call, so the gate order,
+ * the READY-triggered fail-off release and the disconnect fail-off are
+ * asserted against the SHIPPED supervisor body instead of a re-implementation.
+ * The symbol is compiled only for that harness: the product image has no
+ * build path that defines KLC_SUPERVISOR_TEST_HARNESS, so the firmware binary
+ * and its symbol table are unchanged.
+ */
+#if defined(KLC_SUPERVISOR_TEST_HARNESS) && KLC_SUPERVISOR_TEST_HARNESS
+void klc_supervisor_run_iteration(void);
+void klc_supervisor_run_iteration(void)
+{
+    supervise_iteration();
+}
+
+/* The boot half of app_main() the suite needs: the OSAL boot confirmation is
+ * initialized through the shipped helper, so the TASK-414 ownership (init
+ * reads the running slot, confirmation only from ONLINE) is what the test
+ * exercises. */
+void klc_supervisor_init_ota_boot_confirm(void);
+void klc_supervisor_init_ota_boot_confirm(void)
+{
+    init_ota_boot_confirm();
+}
+#endif
 
 /* --------------------------------------------------------------------- */
 /* Entry point                                                            */

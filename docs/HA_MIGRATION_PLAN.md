@@ -537,6 +537,31 @@ The HA-profile boot sequence is therefore
 `FILESYSTEM → CONFIGURATION → NETWORK → (PROVISIONING) → TLS → ONLINE`
 (TASK-506A), one state shorter than the ThingsBoard sequence.
 
+### 4.6a The supervisor as implemented (TASK-506A)
+
+`main/app_main.c` now carries both profile halves behind one set of build
+guards; the ThingsBoard statements are unchanged, so that profile's gate order,
+log text and release path are untouched.
+
+| Item | Value | Where |
+| --- | --- | --- |
+| Profile macros | `KLC_PROFILE_THINGSBOARD` / `KLC_PROFILE_HOMEASSISTANT` from the integration choice; `KLC_HAS_SYNC_GATE` requires **both** the ThingsBoard profile **and** `CONFIG_HQ_APP_GATE_SYNC`, and a configuration that pairs the HA profile with the gate is a compile error (the supervisor would have no SYNC arm to run it) | `main/app_main.c` |
+| SYNC gate | compiled out of the HA profile: the machine goes `TLS → ONLINE` through the platform's own `app_next_after_tls()` resolution, so there is no state to skip | `main/app_main.c`, `hq_app_state.c` |
+| TLS gate | unchanged in shape: `connect_verified_tls()` still drives the connect and delivers TLS_CONNECTED / TLS_FAILED. The session waits for `HQ_INTEGRATION_CONNECTION_READY` (session up **and** discovery published) in the HA profile | `main/app_main.c`, `main/session_homeassistant.c` |
+| READY-triggered release | `release_fail_off_for_ready_session()` calls `mqtt_cfg_release_for_external_session()` **once**, after the READY observation and **before** TLS_CONNECTED → ONLINE. A refusal forces the output inactive and fails the gate (TLS_FAILED → SAFE_OFF + bounded retry) | `main/app_main.c` |
+| Disconnect fail-off | the ONLINE arm forces the output inactive and delivers DISCONNECTED (owner MQTT) as soon as `session_status() != SESSION_STATUS_READY`; a command cannot re-energize the lamp because the fail-off re-latched the barrier. The reconnect is the integration's, and the bounded retry re-runs the gates — including a fresh release | `main/app_main.c` |
+| OTA boot confirmation | unchanged: `init_ota_boot_confirm()` at boot, `ota_boot_confirm_poll()` in the ONLINE arm only, `osal_ota` owns the handshake in both profiles (TASK-414) | `main/app_main.c`, `components/ota_manager` |
+| `mqtt_cfg_connect()` | still never called in the HA profile (D8); the supervisor's only HA release is the bridge | `main/app_main.c` |
+| Operator-coupled releases | the OTA indicator and the factory-reset blink stay as they were (plan §2.4 rows 3 and 4) — they are not session releases | `main/app_main.c` |
+| Verification | `tests/app_state/supervisor_tests` compiles the **shipped** `main/app_main.c` (with the HA gate configuration stub) against production `app_state`, `lamp_control` and `ota_boot_confirm`, and asserts: the HA gate order with no SYNC entry, the release ordered after the connect and before ONLINE, no early or repeated release, the lamp unenergizable in every pre-READY path, the disconnect fail-off and the re-gate, and the OTA confirmation strictly after ONLINE | `tests/app_state/supervisor_test.c` |
+
+ESP32 build evidence for this sub-task: both profiles build
+(`idf.py build` and `idf.py -DHQ_PROFILE=homeassistant build`); the HA image
+contains `ha_application` and `hq_homeassistant` but no `tb_application`, and
+its binary carries the two HA log format strings and **no** SYNC log string.
+The flash + monitor walk of the boot sequence is the MANUAL HIL stage
+(TASK-512); it was **not run** here (no board attached).
+
 ## 5. Decisions
 
 Decision date for every adopted default below: **2026-12-11** (the date this
@@ -779,7 +804,7 @@ this document (which changes no code):
 | Create `components/ha_application` (state document; commands; D5 initial state) | TASK-504 / TASK-504A |
 | Add `mqtt_cfg_get_integration_params()` / `mqtt_cfg_release_for_external_session()` (D8) — **done**, see §3.3a | TASK-504B |
 | Prove the platform light-discovery conformance, no duplicate entity (D2) | TASK-505 |
-| Add `main/session_homeassistant.c`, the gate order of §4.6 and the READY-triggered release | TASK-506 / TASK-506A |
+| Add `main/session_homeassistant.c`, the gate order of §4.6 and the READY-triggered release — **done**, see §4.6a | TASK-506 / TASK-506A |
 | Document the manual OTA of D3 (c) and keep `tb_ota_manager` out of the HA profile | TASK-507 |
 | Add `scripts/manufacturing/provision_ha_device.py` (D6) and the custody rules | TASK-508 |
 | Add the document migration + backup/rollback procedure (R5) | TASK-509 |
