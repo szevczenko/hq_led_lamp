@@ -28,6 +28,25 @@
 #
 # Product-domain modules depend only on include/tb_application.h.
 
+# Profile membership (TASK-506): the ThingsBoard desired-state synchronization,
+# RPC and telemetry layer needs the ThingsBoard client, so it is part of the
+# ThingsBoard image only.  The Home Assistant counterpart is
+# `components/ha_application`, and `main/CMakeLists.txt` requests this component
+# from the ThingsBoard session source only.  Without a registration ESP-IDF
+# neither builds nor links it, and no profile resolves a requirement for it.
+#
+# ESP-IDF evaluates this file once in script mode while expanding component
+# requirements, before the generated Kconfig variables are loaded;
+# cmake/configure.cmake exports the fragment path in HQ_CONFIG_CMAKE.
+
+if(NOT DEFINED CONFIG_HQ_INTEGRATION_THINGSBOARD AND DEFINED ENV{HQ_CONFIG_CMAKE})
+    include("$ENV{HQ_CONFIG_CMAKE}")
+endif()
+
+if(NOT CONFIG_HQ_INTEGRATION_THINGSBOARD)
+    return()
+endif()
+
 idf_component_register(
     SRCS "tb_application.c"
     INCLUDE_DIRS "include"

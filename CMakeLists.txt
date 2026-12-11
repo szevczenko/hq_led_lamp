@@ -99,13 +99,15 @@ hq_components_esp_dirs(HQ_COMPONENT_DIRS COMPONENTS
 # cmake/klc_validate.cmake rejects a configuration with anything but exactly
 # one of them.
 #
-# Known gap (TASK-502): the product components the supervisor still wires
-# (main/CMakeLists.txt plus device_identity, tb_application, tb_provisioning and
-# ota_manager) require hq_thingsboard until the session split lands
-# (TASK-503/503A/506). The Home Assistant profile is therefore fully configured
-# here — component registry, Kconfig closure and product validation — while its
-# ESP-IDF component resolution stops at those REQUIRE entries. TASK-506 flips
-# main/CMakeLists.txt to the per-profile session and closes the gap.
+# The product side of that closure is selected per profile as well (TASK-506):
+# `main/CMakeLists.txt` compiles `session_thingsboard.c` with the ThingsBoard
+# application/provisioning components, or `session_homeassistant.c` with
+# `ha_application`, and the components that need a ThingsBoard session
+# (`device_identity`'s token store, `ota_manager`'s download/apply supervisor,
+# `tb_application`, `tb_provisioning`) are only registered in that profile.  A
+# configuration therefore resolves end to end for either selection; the
+# configure-time closure rule in cmake/klc_validate.cmake still rejects a
+# configuration with anything but exactly one integration implementation.
 foreach(_hq_integration IN ITEMS hq_thingsboard hq_homeassistant)
     string(TOUPPER "${_hq_integration}" _hq_integration_symbol)
     if(CONFIG_${_hq_integration_symbol})
@@ -118,13 +120,6 @@ unset(_hq_integration_symbol)
 unset(_hq_integration_dirs)
 
 set(EXTRA_COMPONENT_DIRS ${HQ_COMPONENT_DIRS})
-
-if(CONFIG_HQ_HOMEASSISTANT AND NOT CONFIG_HQ_THINGSBOARD)
-    message(STATUS
-        "Home Assistant profile: platform closure is hq_homeassistant without "
-        "hq_thingsboard; the product component requirements still reference "
-        "hq_thingsboard (TASK-503A/506 close that gap).")
-endif()
 
 set(KLC_WIFI_AP_NAME "$ENV{KLC_WIFI_AP_NAME}" CACHE STRING
     "Provisioning AP SSID for this device build")

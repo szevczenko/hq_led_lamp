@@ -18,12 +18,13 @@
 #                        hq_homeassistant;hq_wifi_provisioning
 #   Components disabled: hq_safety;hq_puzzle;hq_ota_http;hq_thingsboard;hq_cmd
 #
-# and cmake/klc_validate.cmake accepts the integration closure. The ESP-IDF
-# build of this image is gated on TASK-503/503A/506: the product components the
-# supervisor still wires (main/CMakeLists.txt, device_identity, tb_application,
-# tb_provisioning, ota_manager) require hq_thingsboard until the per-profile
-# session layer replaces them, and no product source changes in TASK-502. The
-# ThingsBoard profile stays the buildable default until then.
+# and cmake/klc_validate.cmake accepts the integration closure. The profile
+# builds end to end since TASK-506: the per-profile session in
+# main/CMakeLists.txt compiles session_homeassistant.c with ha_application, and
+# the components that need a ThingsBoard session (device_identity's token store,
+# ota_manager's download/apply supervisor, tb_application, tb_provisioning) are
+# not registered in this profile. The boot-path gate/state-machine wiring and
+# the READY-triggered fail-off release are TASK-506A.
 #
 # The closure of this file is the single source of the hq_platform component
 # selection for the Home Assistant image: the root CMakeLists.txt points

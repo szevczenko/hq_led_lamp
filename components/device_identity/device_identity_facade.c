@@ -2,7 +2,25 @@
 
 #include "app_config.h"
 #include "lamp_control.h"
+
+/*
+ * The token record is a ThingsBoard credential, so its storage half
+ * (`tb_identity`, from `hq_thingsboard`) is compiled only when that
+ * integration is part of the image (TASK-506).  Without it the component keeps
+ * its whole public contract - the getters report "not loaded" and every load
+ * path rejects - so `mqtt_cfg`, which links this component in every profile for
+ * its `access_token` mode, always resolves.
+ *
+ * `DEVICE_IDENTITY_HAS_TOKEN_STORE` comes from the component's CMakeLists.txt;
+ * undefined means "present", so a build that compiles this file directly (the
+ * host test harness) keeps the full enum and status mapping.
+ */
+#if !defined(DEVICE_IDENTITY_HAS_TOKEN_STORE) || DEVICE_IDENTITY_HAS_TOKEN_STORE
+#define DEVICE_IDENTITY_TOKEN_STORE 1
 #include "tb_identity.h"
+#else
+#define DEVICE_IDENTITY_TOKEN_STORE 0
+#endif
 
 static bool s_loaded;
 
@@ -58,6 +76,7 @@ static device_identity_status_t device_identity_check_provisioning(void)
     return DEVICE_IDENTITY_OK;
 }
 
+#if DEVICE_IDENTITY_TOKEN_STORE
 static device_identity_status_t device_identity_map_store_status(
     tb_identity_status_t status)
 {
@@ -74,18 +93,28 @@ static device_identity_status_t device_identity_map_store_status(
         default: return DEVICE_IDENTITY_ERR_IO;
     }
 }
+#endif
 
 device_identity_status_t device_identity_load(void)
 {
     device_identity_clear();
     device_identity_status_t status = device_identity_check_provisioning();
+#if DEVICE_IDENTITY_TOKEN_STORE
     if (status == DEVICE_IDENTITY_OK) {
         status = device_identity_map_store_status(
             tb_identity_load(DEVICE_IDENTITY_FILE_PATH));
         s_loaded = status == DEVICE_IDENTITY_OK;
     }
+#else
+    /* No token store in this image: an identity request can never succeed.
+     * The load path keeps its fail-off contract, so nothing can enable the
+     * output through an identity that does not exist here. */
+    if (status == DEVICE_IDENTITY_OK) {
+        status = DEVICE_IDENTITY_ERR_NOT_FOUND;
+    }
+#endif
     if (status != DEVICE_IDENTITY_OK) {
-        tb_identity_clear();
+        device_identity_clear();
         s_loaded = false;
         device_identity_fail_off();
     }
@@ -94,12 +123,18 @@ device_identity_status_t device_identity_load(void)
 
 bool device_identity_is_loaded(void)
 {
+#if DEVICE_IDENTITY_TOKEN_STORE
     return s_loaded && tb_identity_is_loaded();
+#else
+    return false;
+#endif
 }
 
 void device_identity_clear(void)
 {
+#if DEVICE_IDENTITY_TOKEN_STORE
     tb_identity_clear();
+#endif
     s_loaded = false;
 }
 
@@ -108,6 +143,7 @@ device_identity_status_t device_identity_client_id(const char **out_client_id)
     if (out_client_id == NULL) {
         return DEVICE_IDENTITY_ERR_INVALID_ARGUMENT;
     }
+#if DEVICE_IDENTITY_TOKEN_STORE
     const tb_identity_credentials_t *credentials = tb_identity_get();
     if (!s_loaded || credentials == NULL) {
         *out_client_id = NULL;
@@ -115,6 +151,10 @@ device_identity_status_t device_identity_client_id(const char **out_client_id)
     }
     *out_client_id = credentials->client_id;
     return DEVICE_IDENTITY_OK;
+#else
+    *out_client_id = NULL;
+    return DEVICE_IDENTITY_ERR_NOT_LOADED;
+#endif
 }
 
 device_identity_status_t device_identity_token(const char **out_token)
@@ -122,6 +162,7 @@ device_identity_status_t device_identity_token(const char **out_token)
     if (out_token == NULL) {
         return DEVICE_IDENTITY_ERR_INVALID_ARGUMENT;
     }
+#if DEVICE_IDENTITY_TOKEN_STORE
     const tb_identity_credentials_t *credentials = tb_identity_get();
     if (!s_loaded || credentials == NULL) {
         *out_token = NULL;
@@ -129,12 +170,20 @@ device_identity_status_t device_identity_token(const char **out_token)
     }
     *out_token = credentials->access_token;
     return DEVICE_IDENTITY_OK;
+#else
+    *out_token = NULL;
+    return DEVICE_IDENTITY_ERR_NOT_LOADED;
+#endif
 }
 
 static const char *device_identity_provide_token(void)
 {
+#if DEVICE_IDENTITY_TOKEN_STORE
     const tb_identity_credentials_t *credentials = tb_identity_get();
     return s_loaded && credentials != NULL ? credentials->access_token : NULL;
+#else
+    return NULL;
+#endif
 }
 
 device_identity_token_provider_t device_identity_token_provider(void)

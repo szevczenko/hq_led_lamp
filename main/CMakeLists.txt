@@ -61,12 +61,22 @@ if(NOT DEFINED CONFIG_HQ_INTEGRATION_THINGSBOARD AND DEFINED ENV{HQ_CONFIG_CMAKE
     include("$ENV{HQ_CONFIG_CMAKE}")
 endif()
 
+# The session source and its own requirements are the only profile-dependent
+# part of this component (TASK-506): the supervisor (`app_main.c`) compiles
+# unchanged against `main/session.h`, which is free of integration types.
 if(CONFIG_HQ_INTEGRATION_THINGSBOARD)
     set(KLC_SESSION_SRC "session_thingsboard.c")
+    # `tb_application` / `tb_provisioning` are required by
+    # session_thingsboard.c only (the supervisor itself needs none of them:
+    # TASK-503A moved the last `tb_provisioning` use behind `main/session.h`).
+    set(KLC_SESSION_REQUIRES hq_thingsboard tb_application tb_provisioning)
 elseif(CONFIG_HQ_INTEGRATION_HOMEASSISTANT)
-    # TASK-506 adds session_homeassistant.c; until then the Home Assistant
-    # profile has no session source and is not buildable (TASK-502 gap note).
-    set(KLC_SESSION_SRC "")
+    set(KLC_SESSION_SRC "session_homeassistant.c")
+    # session_homeassistant.c reaches the integration only through the
+    # header-only `hq_integration` contract (implemented by `hq_homeassistant`)
+    # and drives `ha_application`.  No ThingsBoard component is requested, so
+    # the Home Assistant image contains none of them.
+    set(KLC_SESSION_REQUIRES hq_homeassistant ha_application)
 else()
     message(FATAL_ERROR
         "main: the product profile selects no integration session.\n"
@@ -77,14 +87,13 @@ endif()
 idf_component_register(
     SRCS "app_main.c" ${KLC_SESSION_SRC}
     INCLUDE_DIRS "."
-    # `tb_application` / `tb_provisioning` are required by
-    # session_thingsboard.c only; the per-profile REQUIRES of the session
-    # sources is TASK-506's selection (the supervisor itself needs none of
-    # them: TASK-503A moved the last `tb_provisioning` use behind
-    # `main/session.h`).
+    # `ota_manager` is common: its `ota_boot_confirm` half is the
+    # integration-neutral OSAL boot confirmation (TASK-414) that every profile
+    # keeps, while its ThingsBoard download/apply half is only compiled into
+    # the ThingsBoard image (see components/ota_manager/CMakeLists.txt).
     REQUIRES lamp_control lamp_fs app_config network_manager mqtt_cfg
              device_identity app_state hq_osal wifi_provisioning_manager
-             hq_mongoose hq_thingsboard tb_application tb_provisioning ota_manager
-             factory_reset
+             hq_mongoose ota_manager factory_reset
              app_update esp_app_format
+             ${KLC_SESSION_REQUIRES}
 )

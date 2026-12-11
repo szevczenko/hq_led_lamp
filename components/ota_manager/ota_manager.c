@@ -1,6 +1,15 @@
 /**
  * @file ota_manager.c
  * @brief ThingsBoard OTA supervisor (see ota_manager.h).
+ *
+ * Profile membership (TASK-506): the download/apply lifecycle is the platform
+ * `tb_ota_manager`, which needs a ThingsBoard session, so this translation
+ * unit is only compiled into the ThingsBoard image - the selection happens in
+ * `CMakeLists.txt`, which lists this file together with `ota_boot_confirm.c`
+ * for that profile only.  The OSAL-owned boot confirmation
+ * (`ota_boot_confirm.c`) is compiled in every profile (TASK-414, L5
+ * invariant), so the Home Assistant image keeps rollback protection without a
+ * ThingsBoard session.
  */
 
 #include "ota_manager.h"

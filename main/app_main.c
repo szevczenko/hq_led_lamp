@@ -143,7 +143,6 @@
 
 #include "app_config.h"
 #include "app_state.h"
-#include "device_identity.h"
 #include "factory_reset.h"
 #include "hal_types.h"
 #include "lamp_control.h"
@@ -155,10 +154,39 @@
 #include "osal_file.h"
 #include "osal_task.h"
 #include "ota_boot_confirm.h"
-#include "ota_manager.h"
 #include "sdkconfig.h"
 #include "session.h"
 #include "wifi_provisioning_manager.h"
+
+/*
+ * Profile of this image (D7 / TASK-502).  The two product profiles differ in
+ * the integration, and therefore in *which* components exist in the image:
+ * the ThingsBoard profile carries the access-token identity record and the
+ * ThingsBoard OTA supervisor, the Home Assistant profile carries neither (it
+ * identifies the device by the schema-2 `device.json` `integration_id` plus its
+ * mTLS client certificate, and D3 defers OTA to a documented manual serial
+ * flash).  The supervisor therefore compiles the pieces that need those
+ * components only in the profile that has them.
+ *
+ * These are build-closure guards only: every guarded statement is the exact
+ * code the ThingsBoard profile ran before them, so that profile's boot
+ * sequence, log text and gate order are unchanged.
+ */
+#if CONFIG_HQ_INTEGRATION_THINGSBOARD
+#include "device_identity.h"
+#include "ota_manager.h"
+#define KLC_PROFILE_THINGSBOARD 1
+#else
+#define KLC_PROFILE_THINGSBOARD 0
+#endif
+
+/* The SYNC gate exists only while the platform declares it, i.e. while the
+ * ThingsBoard integration (which owns a desired-state sync) is built. */
+#if defined(CONFIG_HQ_APP_GATE_SYNC) && CONFIG_HQ_APP_GATE_SYNC
+#define KLC_HAS_SYNC_GATE 1
+#else
+#define KLC_HAS_SYNC_GATE 0
+#endif
 
 static const char *TAG = "klc";
 
@@ -170,6 +198,7 @@ static uint32_t s_reprovision_retry_at_ms;
 /* OTA glue                                                               */
 /* --------------------------------------------------------------------- */
 
+#if KLC_PROFILE_THINGSBOARD
 static void ota_on_event(ota_manager_event_t event, void *ctx)
 {
     (void)ctx;
@@ -210,6 +239,7 @@ static void ota_restart(void)
 {
     esp_restart();
 }
+#endif /* KLC_PROFILE_THINGSBOARD */
 
 /**
  * @brief Online predicate handed to the OTA boot-confirmation unit.
@@ -249,6 +279,7 @@ static void init_ota_boot_confirm(void)
     }
 }
 
+#if KLC_PROFILE_THINGSBOARD
 static void init_ota_manager(const esp_app_desc_t *app)
 {
     const ota_manager_config_t cfg = {
@@ -270,6 +301,7 @@ static void init_ota_manager(const esp_app_desc_t *app)
         ESP_LOGE(TAG, "OTA manager init failed; firmware updates disabled");
     }
 }
+#endif /* KLC_PROFILE_THINGSBOARD */
 
 /** @brief Supervisor cadence: the watchdog feed interval. */
 #define APP_SUPERVISE_PERIOD_MS 50u
@@ -774,6 +806,7 @@ static bool load_product_configuration(void)
     return true;
 }
 
+#if KLC_PROFILE_THINGSBOARD
 /**
  * @brief Load the ThingsBoard access-token identity (TASK-111).
  *
@@ -794,12 +827,17 @@ static bool load_device_identity(void)
                   "ready for ThingsBoard initialization)");
     return true;
 }
+#endif /* KLC_PROFILE_THINGSBOARD */
 
 /**
  * @brief Re-arm the session with the bootstrap document (re-enrollment).
  *
  * @return true only when the document loaded AND the session accepted the
  *         parameters; the caller schedules the re-provisioning otherwise.
+ *
+ * Only the ThingsBoard profile has a bootstrap document and an enrollment
+ * path (TASK-503A); the Home Assistant profile reports "not-applicable", so
+ * this helper is compiled there and reports false.
  */
 static bool bootstrap_provisioning_available(void)
 {
@@ -822,6 +860,13 @@ static bool bootstrap_provisioning_available(void)
  * profile's bootstrap provisioning document is read through
  * session_bootstrap_from_document() (TASK-503A) and the session is armed for
  * enrollment instead.
+ *
+ * The device identity is profile-owned (TASK-506): the ThingsBoard profile
+ * loads its access-token record (`/config/identity.json`) and falls back to
+ * the bootstrap provisioning document, while the Home Assistant profile's
+ * session reads the schema-2 `device.json` `integration_id` and the validated
+ * broker document together (its devices authenticate with an mTLS client
+ * certificate, so it has neither record nor bootstrap document).
  */
 static bool load_configuration(void)
 {
@@ -830,6 +875,7 @@ static bool load_configuration(void)
         return false;
     }
 
+#if KLC_PROFILE_THINGSBOARD
     session_bootstrap_t bootstrap;
     device_identity_status_t identity_status = device_identity_load();
     if (identity_status != DEVICE_IDENTITY_OK) {
@@ -849,6 +895,9 @@ static bool load_configuration(void)
     }
 
     return session_load();
+#else
+    return session_load();
+#endif
 }
 
 /* --------------------------------------------------------------------- */
@@ -879,11 +928,17 @@ static bool connect_verified_tls(void)
         }
         s_reprovision_backoff_active = false;
     }
+#if KLC_PROFILE_THINGSBOARD
+    /* IDENTITY gate (TASK-111): only a validated access-token identity may
+     * start the ThingsBoard session.  The Home Assistant profile has no token
+     * record - its session validates the schema-2 `device.json`
+     * `integration_id` and the broker document in session_load(). */
     if (!session_needs_bootstrap() && !device_identity_is_loaded()) {
         ESP_LOGE(TAG, "Device identity unavailable; ThingsBoard session "
                       "blocked, output stays off");
         return false;
     }
+#endif
     if (!session_is_loaded() && !session_load()) {
         return false;
     }
@@ -916,6 +971,7 @@ static bool connect_verified_tls(void)
         return false;
     }
 
+#if KLC_PROFILE_THINGSBOARD
     if (session_needs_bootstrap()) {
         const char *reason = "";
         if (!session_enroll(CONFIG_KLC_THINGSBOARD_PROVISION_TIMEOUT_MS,
@@ -932,6 +988,7 @@ static bool connect_verified_tls(void)
             return false;
         }
     }
+#endif
 
     s_auth_reject_count = 0u;
 
@@ -1135,6 +1192,7 @@ static void supervise_iteration(void)
         }
         break;
 
+#if KLC_HAS_SYNC_GATE
     case APP_STATE_SYNC:
         session_app_poll();
         if (session_is_synchronized())
@@ -1148,6 +1206,7 @@ static void supervise_iteration(void)
             ESP_LOGI(TAG, "ThingsBoard state synchronization in progress");
         }
         break;
+#endif /* KLC_HAS_SYNC_GATE */
 
     case APP_STATE_ONLINE:
         /* TASK-414: the OTA boot confirmation happens here and nowhere else.
@@ -1156,11 +1215,15 @@ static void supervise_iteration(void)
          * it back on the next reset. */
         (void)ota_boot_confirm_poll();
         session_app_poll();
+#if KLC_PROFILE_THINGSBOARD
         if (session_take_firmware_hint())
         {
             ota_manager_request_check();
         }
         ota_manager_poll();
+#else
+        (void)session_take_firmware_hint();
+#endif
         if (app_state_current() != APP_STATE_ONLINE)
         {
             break;
@@ -1224,7 +1287,9 @@ static void supervise_iteration(void)
         }
         session_app_poll();
         (void)session_take_firmware_hint();
+#if KLC_PROFILE_THINGSBOARD
         ota_manager_poll();
+#endif
         break;
 
     case APP_STATE_BOOT:
@@ -1298,7 +1363,11 @@ void app_main(void)
         return;
     }
 
+#if KLC_PROFILE_THINGSBOARD
     init_ota_manager(app);
+#else
+    (void)app;
+#endif
 
     /* Wi-Fi onboarding (TASK-109) and the provisioning infrastructure
      * (TASK-127) are brought up lazily by the NETWORK gate on its first

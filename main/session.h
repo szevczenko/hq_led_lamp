@@ -15,8 +15,9 @@
  * `main/CMakeLists.txt` by the product profile:
  *
  *   - `session_thingsboard.c` for `CONFIG_HQ_INTEGRATION_THINGSBOARD`,
- *   - the Home Assistant implementation once the profile is completed
- *     (TASK-506).
+ *   - `session_homeassistant.c` for `CONFIG_HQ_INTEGRATION_HOMEASSISTANT`
+ *     (TASK-506), which hands the validated parameters to the platform
+ *     integration and never starts a transport of its own.
  *
  * TASK-503A completed the split: the bootstrap provisioning document and its
  * fallback no longer touch the supervisor, which owns only the gate order
