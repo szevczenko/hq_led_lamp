@@ -116,6 +116,12 @@ EXCLUDED_PATHS = (
     ":(exclude)docs/MIGRATION_PLAN.md",
     ":(exclude)docs/CLEANUP_INVENTORY.md",
     ":(exclude)scripts/ci/check_migration_gates.py",
+    # TASK-509: the migration test must *contain* a schema-1 device document
+    # (with the retired member) to prove that the configuration gate refuses it
+    # and leaves it byte-identical.  That single test file is the only product
+    # file allowed to name the retired member; nothing it emits reaches the
+    # device, and no other file in the tree may name it.
+    ":(exclude)tests/ha_migration/ha_migration_test.c",
 )
 
 # The product profile must keep the closure the product code needs: a symbol
@@ -150,6 +156,18 @@ PLATFORM_COMPONENTS = (
 )
 
 README_PIN = re.compile(r"pinned to commit\s+`([0-9a-f]{40})`")
+
+# TASK-509: the document fixtures of the data migration.  They are the ones
+# `scripts/manufacturing/generate_ha_payload.py` emits (its self-test asserts
+# byte equality) and `tests/ha_migration` validates with the real app_config and
+# mqtt_cfg validators, so a missing fixture would silently widen the gap between
+# the generator and the firmware validators.
+HA_MIGRATION_FIXTURES = (
+    "device_v2.json",
+    "manufacturing_v1.json",
+    "ha_mqtt.json",
+    "tb_mqtt_v1.json",
+)
 
 CONFIRMATION_OWNER = "components/ota_manager/ota_boot_confirm.c"
 
@@ -298,6 +316,18 @@ class Gates:
                    "the host job runs the PKI tests")
         self.check("provision_ha_device.py --self-test" in workflow,
                    "the host job runs the D6 provisioning self-test")
+        # TASK-509: the data-migration generator is gated the same way, and the
+        # fixtures it emits are the ones tests/ha_migration feeds to the real C
+        # validators, so the whole migration document set is validated on every
+        # change without a device.
+        self.check("generate_ha_payload.py --self-test" in workflow,
+                   "the host job runs the migration generator self-test")
+        fixtures = self.root / "tests" / "ha_migration" / "fixtures"
+        missing_fixtures = [name for name in HA_MIGRATION_FIXTURES
+                            if not (fixtures / name).is_file()]
+        self.check(not missing_fixtures,
+                   "the migration fixtures exist for the host test",
+                   "missing: " + ", ".join(missing_fixtures))
 
     # -- gate 8 -----------------------------------------------------------
     def gate_ha_profile_ota(self) -> None:

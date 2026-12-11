@@ -1,4 +1,74 @@
-# manufacturing — D6 device provisioning
+# manufacturing — D6 device provisioning and the HA data migration
+
+Two scripts live here:
+
+| Script | Task | Role |
+| --- | --- | --- |
+| `provision_ha_device.py` | TASK-508 (D6) | installs `/cert/*` and `/config/mqtt.json` on the storage partition |
+| `generate_ha_payload.py` | TASK-509 | migrates an **existing** device's document set from the ThingsBoard set to the HA set |
+
+The end-to-end order (backup → documents → image), the exact `esptool` and
+`idf.py` commands, the backup location policy and the rollback procedure are in
+`docs/HA_MIGRATION_PLAN.md` §8.3. This file documents the two tools.
+
+## The data migration generator (TASK-509)
+
+`generate_ha_payload.py` rewrites exactly one document —
+`/config/mqtt.json` — and reuses the schema-2 device document's
+`integration_id` unchanged:
+
+| Device path | Migration |
+| --- | --- |
+| `/config/mqtt.json` | **rewritten** to the HA mTLS document (schema v1; the fixed contract below) |
+| `/config/device.json` | unchanged (schema 2; `integration_id` is the device identity of both profiles) |
+| `/config/manufacturing.json` | unchanged |
+| `/config/identity.json` | unchanged — **never read**: the ThingsBoard access token |
+| `/config/provisioning.json` | unchanged — **never read**: the ThingsBoard enrollment secret |
+| `/cert/*` | owned by `provision_ha_device.py`, untouched here |
+
+Reusing the stored `integration_id` (rather than taking a new device name) is
+what keeps Home Assistant discovery, the ThingsBoard device entity and the
+rollback pointing at the same device. `--client-id` can override the MQTT
+client ID, but the default is the stored identifier.
+
+```sh
+# dry run against a stored device document, no device, no littlefs_util
+python3 scripts/manufacturing/generate_ha_payload.py --dry-run \
+    --device-doc /tmp/klc_storage_readback/config/device.json \
+    --payload-dir /tmp/hq_mig_payload
+
+# the migration of the attached device: unpack the read-back, rewrite
+# /config/mqtt.json, rebuild the image and write it at 0x3A0000
+python3 scripts/manufacturing/generate_ha_payload.py \
+    --existing-image /tmp/klc_storage_readback.littlefs \
+    --storage-image /tmp/klc_ha_storage.littlefs \
+    --serial-port /dev/ttyUSB1
+```
+
+The report carries relative paths, byte sizes and SHA-256 prefixes only; no
+document content, no certificate material and no token is ever printed. A
+payload/image path inside the repository is refused (`--payload-dir`,
+`--storage-image`, `--sample-json`), like `--cert-dir` above.
+
+Validation is host-side and offline. The script validates the emitted broker
+document against the `mqtt_cfg` schema v1 mirror and both product documents
+against an `app_config` schema mirror (schema 2 device document, schema 1
+manufacturing document), and its `--self-test` asserts that the fixtures under
+`tests/ha_migration/fixtures/` are byte-identical to what it emits. Those
+fixtures are then validated by `tests/ha_migration` with the **real** C
+validators the device runs at boot (`app_config_validate_device_json()`,
+`app_config_load_device()`, `app_config_load_manufacturing()`,
+`mqtt_cfg_load()`, `mqtt_cfg_get_integration_params()`), which is how the "the
+schema-2 device document needs no change" claim is proven rather than asserted.
+A schema-1 device document stops the run with
+`document rejected: migration` instead of being silently rewritten.
+
+```sh
+python3 -m py_compile scripts/manufacturing/generate_ha_payload.py
+python3 scripts/manufacturing/generate_ha_payload.py --self-test
+```
+
+## Provisioning the HA profile (TASK-508, D6)
 
 `provision_ha_device.py` is the D6 provisioning channel of the Home Assistant
 profile (`docs/HA_MIGRATION_PLAN.md` §5.6, TASK-508). It installs the device
@@ -196,7 +266,9 @@ Custody, revocation and the compromised-device procedure are recorded in
 
 ## Boundary
 
-This script writes four files onto the storage partition. It does not flash
-firmware, create the CA, revoke a certificate on the broker, or provision
-Wi-Fi credentials (that is `components/wifi_provisioning_manager`, see
+`provision_ha_device.py` writes four files onto the storage partition.
+`generate_ha_payload.py` rewrites one document and reads none of the
+ThingsBoard records. Neither script flashes firmware, creates the CA, revokes a
+certificate on the broker, or provisions Wi-Fi credentials (that is
+`components/wifi_provisioning_manager`, see
 `tests/wifi_provisioning_manager/README.md`).

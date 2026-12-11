@@ -82,6 +82,7 @@ jobs:
             network_manager/concurrency
             tb_application
             ha_application
+            ha_migration
             wifi_provisioning_manager
             ota_manager
             factory_reset
@@ -99,12 +100,18 @@ jobs:
       # TASK-508: the D6 provisioning tooling is gated here because it needs
       # neither a device nor littlefs_util nor operator certificate material.
       # The self-test mints its own throwaway material with openssl and does
-      # one full dry run into a temporary directory.
-      - name: Check the HA provisioning tooling
+      # one full dry run into a temporary directory.  TASK-509 adds the data
+      # migration generator next to it: its self-test validates the emitted
+      # device/mqtt documents against the Python mirrors of the app_config and
+      # mqtt_cfg validators, and the fixtures it writes are the ones
+      # tests/ha_migration feeds to the real C validators.
+      - name: Check the HA provisioning and migration tooling
         run: |
           set -euo pipefail
           python3 -m py_compile scripts/manufacturing/provision_ha_device.py
           python3 scripts/manufacturing/provision_ha_device.py --self-test
+          python3 -m py_compile scripts/manufacturing/generate_ha_payload.py
+          python3 scripts/manufacturing/generate_ha_payload.py --self-test
 
       # Source-level gates of the migration (docs/MIGRATION_PLAN.md §6): README
       # pin vs gitlink, retired schema/API/path symbols, the OTA rollback

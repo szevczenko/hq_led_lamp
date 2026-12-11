@@ -215,10 +215,12 @@ the operator's short form. Run it only with physical access to the device.
 1. **Record the baseline.** Note the parent commit, the submodule gitlink and
    the version currently running (the boot log prints
    `Firmware: title=kitchen_led_controller version=<v> partition=<slot>`).
-2. **Back up both OTA slots and the storage partition** to a directory
-   **outside** the repository, with `esptool.py read_flash` (offsets
+2. **Back up both OTA slots, the storage partition and the OTA-data sector** to a
+   directory **outside** the repository, with `esptool.py read_flash` (offsets
    `0x20000`/`0x1E0000`, size `0x1C0000` each; storage at `0x3A0000`, size
-   `0x60000`). The dumps contain device credentials — never commit them.
+   `0x60000`; `otadata` at `0x10000`, size `0x2000`). The dumps contain device
+   credentials — never commit them. Exact commands and the restore:
+   `docs/HA_MIGRATION_PLAN.md` §8.3.4 and §8.3.7.
 3. **Build the new image** for the HA profile (commands above).
 4. **Flash over serial:**
 
@@ -256,10 +258,15 @@ before `ONLINE` is never confirmed, and once it has been booted
 
 **Rollback to the previous firmware.** Either re-flash the backed-up image
 (`esptool.py write_flash 0x20000 <backup>.bin`, then confirm the version line),
-or flash the ThingsBoard profile from the same tree — but note that the HA
-profile migrated the storage documents, so returning to ThingsBoard also needs
-the previous `/config/*` documents restored (`docs/HA_MIGRATION_PLAN.md` §6 R5,
-§8.3; TASK-509/TASK-515).
+or flash the ThingsBoard profile from the same tree. Note what the HA profile
+actually migrated: `scripts/manufacturing/generate_ha_payload.py` rewrites
+**only** `/config/mqtt.json` and leaves `/config/device.json`,
+`/config/manufacturing.json`, `/config/identity.json` and
+`/config/provisioning.json` byte-identical (it never even reads the two
+ThingsBoard records), so the rollback is "restore the storage dump **before**
+rebooting the ThingsBoard image" — not a re-provisioning. The full procedure,
+the backup location policy and the post-rollback verification step are in
+`docs/HA_MIGRATION_PLAN.md` §8.3 (TASK-509); the executed drill is TASK-515.
 
 **The L5 helper is not an update mechanism.** `tests/ota/hil_boot_confirm.py`
 writes a slot and `otadata` directly over esptool, without signature or version

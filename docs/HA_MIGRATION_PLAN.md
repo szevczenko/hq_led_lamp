@@ -796,7 +796,7 @@ names the task that has to close it, not a wish.
 | **R2** | **OTA under the HA profile.** After flashing the HA profile there is no over-the-air update path: `tb_ota_manager` needs a ThingsBoard session and `hq_ota_http` has no caller | High (recovery path) | `0ac5328:docs/adr/0002-ha-product-enablement.md:560–583`; `CONFIG_HQ_OTA_HTTP` is compiled in but unused | **D3** = (c): a documented manual serial `idf.py flash` (TASK-507, procedure in §4.6b and `README.md`) with `osal_ota` boot confirmation and rollback still armed (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`). The residual risks of that path — no field recovery, in-place single-slot writes, `ota_data_initial.bin` re-selecting `ota_0` — are enumerated in §4.6b. A field fleet would need D3 (a) as a new platform task |
 | **R3** | **Certificate provisioning.** A wrong or stale device certificate lock-out: the device fails the mTLS handshake, stays fail-off and parks SAFE_OFF with no in-band recovery | High | the HA profile has no bootstrap enrollment fallback (inventory #6/#8) and no auth-reject re-provisioning loop | **D6**: the serial provisioning script (TASK-508) writes `/cert/*` and `/config/mqtt.json` deterministically, and the factory reset (TASK-509, `main/app_main.c:419–433`) returns the device to provisioning. Recovery is a physical serial re-provision — documented |
 | **R4** | **Fail-off release path of D8.** A bridge that releases the barrier on the wrong evidence would energize the lamp without a verified session (the exact failure the barrier exists to prevent), or fail to release at all and leave a healthy device dark | High (safety) | the release inside `mqtt_cfg_connect()` is guarded by the applied latch, the verified snapshot and the generation counter (`components/mqtt_cfg/mqtt_cfg.c:1120–1140`, `:1186–1215`); the bridge must reproduce that strength without owning the session. The two retained operator-coupled releases (§2.4 rows 3 and 4) release *without* any session evidence by design — `factory_reset_blink()` even runs immediately before `lamp_control_force_inactive()` — so an implementer must not copy their pattern | TASK-504B implements the three conditions (exported parameters current, `mqtt_app_is_connected()`, verified snapshot current) and returns an error otherwise; TASK-510 asserts release and non-release against a real TLS broker; TASK-514 asserts the lamp never lights without the broker, including during a held factory-reset blink. Any doubt is resolved as "keep the lamp off" |
-| **R5** | **Rollback.** Returning to the ThingsBoard profile requires the previous documents (`/config/identity.json`, `/config/provisioning.json`, `mqtt.json` pointing at port 8883) *and* the previous image; a storage migration that overwrote them breaks the rollback | High | the profiles differ in documents, not only in code: the TB profile authenticates with an access token (`components/device_identity/include/device_identity.h:107`) while the HA profile uses mTLS; `mqtt.json` carries the broker port | D1 keeps the ThingsBoard profile buildable, so a same-tree rollback exists (TASK-515, second branch); TASK-509 backs up both OTA slots and the storage partition outside the repository before migrating and documents the restore; TASK-512 records the backups with sizes/hashes |
+| **R5** | **Rollback.** Returning to the ThingsBoard profile requires the previous documents (`/config/identity.json`, `/config/provisioning.json`, `mqtt.json` pointing at port 8883) *and* the previous image; a storage migration that overwrote them breaks the rollback | High | the profiles differ in documents, not only in code: the TB profile authenticates with an access token (`components/device_identity/include/device_identity.h:107`) while the HA profile uses mTLS; `mqtt.json` carries the broker port | D1 keeps the ThingsBoard profile buildable, so a same-tree rollback exists (TASK-515, second branch); TASK-509 backs up both OTA slots, the storage partition and the `otadata` sector outside the repository before migrating, documents the restore (§8.3.4/§8.3.7) and **narrows the risk**: the generator rewrites only `/config/mqtt.json` and `tests/ha_migration` proves every other document (including `identity.json`/`provisioning.json`, which it never reads) is byte-identical afterwards. What remains is the operator step of restoring the storage dump *before* rebooting with the ThingsBoard image. TASK-512 records the backups with sizes/hashes |
 | **R6** | **Unverified-TLS regression.** A careless implementation could reintroduce a plaintext or unverified TLS path (a `mqtt://` endpoint, a second apply, a mutated config) | High (security) | the platform rejects those combinations (`ha_integration.c:306–331`, `mqtt_config.c:662–757`), but the product could still reach them by calling the transport directly | TASK-504B/506 forbid `mqtt_config_apply_verified()`, `mqtt_config_set_*()`, `mqtt_app_init()` and any `skip_verify` knob (§3.3); TASK-510 asserts the product path supplies the validated paths and has no fallback; the `mqtt_cfg` validators (`mqtt_cfg.c:631–643`, `:749–773`) keep rejecting `skip_verify`/non-`/cert` paths |
 | **R7** | **State and discovery documents are not retained on the wire** (§4.4). After a Home Assistant restart the entity may stay `unknown` until the next device publication; availability is unaffected | Medium | `mqtt_app_post_data()` cannot express retain and the backend never sets `opts.retain` (`mqtt_app.c:59–64`, `:1711–1737`, `mqtt_backend_mongoose.c:356–373`) | Not fixable in the product (D8 excludes a second client). TASK-514 records the observed behaviour; a platform task adding a retain parameter to the publish path is the correct fix and must be raised as a separate platform task, not edited into the submodule |
 | **R8** | **Provisioning-portal reachability drift.** The HA profile keeps the Wi-Fi portal, but a device that never reaches the broker cannot be re-provisioned in the field without serial access | Medium | the portal only provisions Wi-Fi credentials (`components/wifi_provisioning_manager`), not broker documents or certificates | Accepted with D6; TASK-516 documents it; TASK-508's script is the recovery path |
@@ -868,11 +868,14 @@ and the full host matrix is rerun.
 
 ### 7.5 What the automated gates do *not* cover
 
-| Gate | Owner | Status at TASK-500 |
+Status column: the latest task that actually ran the gate (TASK-509 for the
+build/host rows, TASK-500 for the HIL rows).
+
+| Gate | Owner | Status |
 | --- | --- | --- |
-| Host matrix (12 projects, 18 CTest tests) | TASK-511 / every task | **run, pass** on the untouched tree, 0 failures: `lamp_control` 1, `app_config` 2, `app_state` 1, `device_identity` 1, `lamp_fs` 1, `mqtt_cfg` 2 (incl. the TLS integration suite), `network_manager` 1, `network_manager/concurrency` 1, `tb_application` 3 (incl. the broker suite), `wifi_provisioning_manager` 2, `ota_manager` 2, `factory_reset` 1 |
-| ESP32 build (`idf.py fullclean && idf.py build`, ThingsBoard profile) | TASK-511 / every task | **run, pass** (`exit 0`) on the untouched tree; the only compiler warning is the pre-existing platform one, `captive_dns_server.c:34: 'be16' defined but not used`, which this document does not touch |
-| `python3 server/scripts/test_pki.py` | TASK-508 / TASK-509 | not run by TASK-500 (no PKI tooling changed) |
+| Host matrix (14 projects, 25 CTest tests) | TASK-511 / every task | **run, pass** at TASK-509, 0 failures: `lamp_control` 1, `app_config` 2, `app_state` 2, `device_identity` 1, `lamp_fs` 1, `mqtt_cfg` 2 (incl. the TLS integration suite), `network_manager` 1, `network_manager/concurrency` 1, `tb_application` 3 (incl. the broker suite), `ha_application` 4, `ha_migration` 1 (TASK-509: the generated document set against the real `app_config`/`mqtt_cfg` validators), `wifi_provisioning_manager` 2, `ota_manager` 3, `factory_reset` 1 |
+| ESP32 build (`idf.py fullclean && idf.py build`) | TASK-511 / every task | **run, pass** (`exit 0`) at TASK-509 for **both** profiles: `-DHQ_PROFILE=thingsboard` (the default, `kitchen_led_controller.bin` 0x1193b0 B, 37 % of the slot free) and `-DHQ_PROFILE=homeassistant`; the only compiler warning in either is the pre-existing platform one, `captive_dns_server.c:34: 'be16' defined but not used` |
+| `python3 server/scripts/test_pki.py` | TASK-508 / TASK-509 | **run, pass** at TASK-509 (no PKI tooling changed; the run is the DoD gate) |
 | `python3 scripts/ci/check_migration_gates.py` | TASK-511 / TASK-516 | **run, 1 pre-existing failure**: the README pin gate (§1), unrelated to this document |
 | HIL TASK-512–TASK-515 | operator | **not run** — manual stages, see §7.1–7.4 |
 
@@ -920,7 +923,7 @@ this document (which changes no code):
 | Add `main/session_homeassistant.c`, the gate order of §4.6 and the READY-triggered release — **done**, see §4.6a | TASK-506 / TASK-506A |
 | Document the manual OTA of D3 (c) and keep `tb_ota_manager` out of the HA profile — **done**, see §4.6b | TASK-507 |
 | Add `scripts/manufacturing/provision_ha_device.py` (D6) and the custody rules | TASK-508 |
-| Add the document migration + backup/rollback procedure (R5) | TASK-509 |
+| Add the document migration generator, its host test and the backup/rollback procedure (R5) — **done**, see §8.3 | TASK-509 |
 | Add the product-level mTLS broker test incl. the D8 release | TASK-510 |
 | Build both profiles in CI and pin both symbol closures | TASK-511 |
 
@@ -932,23 +935,320 @@ this document (which changes no code):
 | `hq_ota_http` wiring for an OTA trigger without ThingsBoard | only if D3 moves from (c) to (a) |
 | **The MQTT command queue must not be built on the FreeRTOS timer task.** `mqtt_queue_cmd()` (`0ac5328:src/connectivity/hq_mqtt/mqtt_app.c:719–724`) declares a ~1.8 KiB `mqtt_cmd_t` (256 B topic + 1536 B payload) as a stack local and is called from every software-timer callback, so it needs the timer task's stack. TASK-507 had to raise `CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH` to 4096 in the product `sdkconfig.defaults` to stop the HA image boot-looping with `A stack overflow in task Tmr Svc` (§4.6b). The platform fix is either a static/queued command buffer (no large frame in the callback) or a smaller `CONFIG_MQTT_APP_MESSAGE_MAX_LEN`, so no consumer has to size a FreeRTOS kernel task to a platform data structure | reproduced on the target by TASK-507 — raise as its own platform task |
 
-### 8.3 Migration and rollback procedure (placeholder for TASK-509/TASK-515)
+### 8.3 Data migration and rollback procedure (TASK-509; executed by TASK-512/515)
 
-The exact commands are produced by TASK-509 (migration) and recorded with the
-executed result by TASK-515 (rollback drill). The order is fixed here:
+TASK-509 provides the document half of the migration and this procedure; the
+on-device execution and its evidence belong to TASK-512 (migration) and
+TASK-515 (rollback drill). Nothing here is run automatically: every step needs
+the attached device and operator-local material.
 
-1. record the parent HEAD, the gitlink and the submodule revision;
-2. back up both OTA slots and the storage partition with `esptool.py read_flash`
-   into an operator-local directory **outside** the repository;
-3. provision the HA documents and certificates over the D6 channel
-   (TASK-508);
-4. flash the HA-profile build and run the TASK-512 acceptance record;
-5. rollback (TASK-515) by re-flashing the backed-up image and restoring the
-   storage dump, or by flashing the ThingsBoard-profile build from the same tree
-   (D1), then verifying the ThingsBoard connect and synchronization.
+#### 8.3.1 What actually changes (and what must not)
 
-No step prints, copies or commits key material, and no backup dump is stored
-inside the repository.
+The two profiles differ in exactly two artifacts: the **firmware image** and
+one **document**.
+
+| Artifact | ThingsBoard → HA | Tool |
+| --- | --- | --- |
+| `/config/mqtt.json` | **rewritten**: `auth_mode: "mtls"`, port `8884`, `/cert/device.{crt,key}` | `scripts/manufacturing/generate_ha_payload.py` (this task) and `provision_ha_device.py` (TASK-508) |
+| `/cert/ca.crt`, `/cert/device.crt`, `/cert/device.key` | **installed** (the HA profile authenticates with a client certificate, not a token) | `scripts/manufacturing/provision_ha_device.py` |
+| `/config/device.json` | **unchanged** — schema 2, `integration_id` is the device identity of both profiles | none |
+| `/config/manufacturing.json` | **unchanged** — credential mode is not a profile property | none |
+| `/config/identity.json` | **unchanged, never read** — the ThingsBoard access-token record; the HA profile ignores it, and keeping it is what makes the rollback a document restore | none |
+| `/config/provisioning.json` | **unchanged, never read** — the ThingsBoard bootstrap enrollment record | none |
+| `ota_0` / `ota_1` image | **replaced** by the HA-profile build | `idf.py -DHQ_PROFILE=homeassistant build` + `idf.py flash` |
+
+That split is asserted, not assumed: `tests/ha_migration` feeds the generated
+documents to the real C validators (`app_config_validate_device_json()`,
+`app_config_load_device()`, `app_config_load_manufacturing()`,
+`mqtt_cfg_load()`, `mqtt_cfg_get_integration_params()`) and shows that the
+stored schema-2 device document is accepted unchanged and that a schema-1
+document (the envelope with the retired ThingsBoard-specific member) is refused
+with `APP_CONFIG_ERR_MIGRATION` and left byte-identical on the volume.
+
+#### 8.3.2 Backup location policy
+
+* Backups go to an **operator-local directory outside this repository**, one
+  directory per migration, e.g.
+  `/home/dima/projects/hq_workspace/backups/klc-<serial>-<UTC-timestamp>/`.
+  Nothing under the repository tree is acceptable: `generate_ha_payload.py`
+  refuses a payload/image path inside the repository (`--payload-dir`,
+  `--storage-image`, `--sample-json`), the same rule `provision_ha_device.py`
+  already enforces for `--cert-dir`.
+* The dumps are **secret-bearing**: they contain the ThingsBoard access token,
+  the device private key and the Wi-Fi credential. Never commit them, never
+  copy them into a served directory, never paste their content into a task
+  record — record **sizes and SHA-256** only. `.gitignore` already refuses
+  `*.bin`, `*.key`, `*.pem`; keep the dumps out of the tree anyway.
+* `git status --porcelain` in the repository must stay clean after the backup
+  step (nothing of the backup is tracked).
+
+#### 8.3.3 Step 0 — record the baseline
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_led_lamp
+git rev-parse HEAD                       # parent HEAD
+git ls-files -s platform/hq_platform     # recorded gitlink
+git -C platform/hq_platform rev-parse HEAD   # checked-out submodule revision
+git status --porcelain                   # must print nothing
+```
+
+Record the three revisions and the running firmware (the boot log line
+`Firmware: title=kitchen_led_controller version=<v> partition=<slot>`) in the
+task record. Also record the `integration_id` — the migration reuses it
+unchanged, so it must be read once and compared afterwards:
+
+```bash
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    read_flash 0x3A0000 0x60000 /tmp/klc_storage_readback.littlefs
+/tmp/littlefs_util --unpack /tmp/klc_storage_readback.littlefs \
+    --out /tmp/klc_storage_readback
+cat /tmp/klc_storage_readback/config/device.json
+```
+
+#### 8.3.4 Step 1 — back up first (both OTA slots plus the storage dump)
+
+Nothing is written to the device before this step is complete and verified.
+Stop `idf.py monitor` first: the port must be free.
+
+```bash
+BACKUP=/home/dima/projects/hq_workspace/backups/klc-$(date -u +%Y%m%dT%H%M%SZ)
+mkdir -p "$BACKUP"
+
+# Both OTA application slots (partitions.csv: 0x20000 / 0x1E0000, 0x1C0000 each)
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    read_flash 0x20000 0x1C0000 "$BACKUP/klc_ota_0.bin"
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    read_flash 0x1E0000 0x1C0000 "$BACKUP/klc_ota_1.bin"
+
+# The storage partition: every document and the /cert material
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    read_flash 0x3A0000 0x60000 "$BACKUP/klc_storage.bin"
+
+# The OTA-data sector, so a restore can reproduce the boot-slot selection
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    read_flash 0x10000 0x2000 "$BACKUP/klc_otadata.bin"
+```
+
+Verify the backup before touching anything else:
+
+```bash
+cd "$BACKUP"
+sha256sum klc_ota_0.bin klc_ota_1.bin klc_storage.bin klc_otadata.bin \
+    | tee SHA256SUMS
+ls -l klc_ota_0.bin klc_ota_1.bin klc_storage.bin klc_otadata.bin
+# 1792 KiB / 1792 KiB / 384 KiB / 8 KiB — sizes must match exactly
+```
+
+The two slot images must differ in the application header, and the slot named
+by the boot log's `partition=` line must be the one the running image came
+from; a slot that reads back all `0xff` was never written and is not a usable
+rollback target. Record the sizes and hashes in the task record.
+
+#### 8.3.5 Step 2 — provision the documents (certificates first, then the switch)
+
+The D6 channel installs `/cert/*` and the HA broker document; the migration
+generator then proves that only `/config/mqtt.json` differs and that the
+ThingsBoard records are byte-identical afterwards.
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_led_lamp
+
+# 2a. Install the device certificate material into a copy of the read-back.
+python3 scripts/manufacturing/provision_ha_device.py \
+    --cert-dir /home/dima/projects/hq_workspace/tmp/hq-mqtt-certs-20261209 \
+    --client-id klc-kitchen-01 \
+    --existing-image /tmp/klc_storage_readback.littlefs \
+    --storage-image /tmp/klc_ha_storage.littlefs \
+    --skip-flash
+
+# 2b. Migrate the documents on that image and print the redacted report.
+python3 scripts/manufacturing/generate_ha_payload.py \
+    --existing-image /tmp/klc_ha_storage.littlefs \
+    --storage-image /tmp/klc_ha_storage.littlefs \
+    --skip-flash
+```
+
+`--client-id` may be omitted: the generator then reuses the schema-2 device
+document's `integration_id` unchanged (which is why step 0 records it). Expected
+report shape (paths, sizes and checksum prefixes only — no key material):
+
+```
+device.json: schema 2, integration_id='klc-kitchen-01' (unchanged)
+migration payload:
+  /config/mqtt.json       255 B  sha256:bb6a91ca523ee2d1
+  preserved untouched: /config/device.json (126 B)
+  preserved untouched: /config/manufacturing.json (65 B)
+  preserved untouched: /config/identity.json (present, content not read)
+  preserved untouched: /config/provisioning.json (present, content not read)
+mqtt.json: schema 1, auth_mode=mtls, hostname=home-assistance.local, port=8884, skip_verify=false
+```
+
+A schema-1 device document stops the run with
+`error: device.json: document rejected: migration`; a document that is missing
+from the read-back stops it with `is missing from … the device was never
+provisioned with the ThingsBoard documents`. Neither case writes anything.
+
+Write the migrated storage image at the `storage` partition offset:
+
+```bash
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    --before default_reset --after hard_reset write_flash \
+    --flash_mode dio --flash_size 4MB --flash_freq 40m \
+    0x3A0000 /tmp/klc_ha_storage.littlefs
+```
+
+(or omit `--skip-flash` in step 2b and let the generator write it; both do the
+same `write_flash` at `0x3A0000`).
+
+#### 8.3.6 Step 3 — flash the HA-profile build and verify the boot
+
+```bash
+source /home/dima/projects/esp-idf/export.sh
+cd /home/dima/projects/hq_workspace/hq_led_lamp
+idf.py -DHQ_PROFILE=homeassistant fullclean
+idf.py -DHQ_PROFILE=homeassistant build
+idf.py -p /dev/ttyUSB1 flash
+timeout 1m idf.py -p /dev/ttyUSB1 monitor > /tmp/hq_led_lamp_esp.log
+cat /tmp/hq_led_lamp_esp.log
+! grep -q 'Backtrace:' /tmp/hq_led_lamp_esp.log
+```
+
+The boot must walk `FILESYSTEM → CONFIGURATION → NETWORK → TLS → ONLINE` with
+no SYNC stage, log `integration='klc-kitchen-01'` (the unchanged
+`integration_id`), reach `verified TLS connected` against
+`mqtts://home-assistance.local:8884`, and confirm the image only **after**
+`ONLINE` (§4.6b, TASK-512 acceptance criteria §7.1). The lamp stays off until
+the first Home Assistant command (D5).
+
+#### 8.3.7 Rollback
+
+Two paths exist; TASK-515 picks one, executes it and records which one.
+
+**(A) Restore the backed-up firmware and storage (the exact pre-migration
+device).**
+
+```bash
+BACKUP=/home/dima/projects/hq_workspace/backups/klc-<timestamp>   # step 1
+cd "$BACKUP" && sha256sum -c SHA256SUMS          # the backup is intact
+
+# Both application slots, the storage partition and the OTA-data sector.
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    --before default_reset --after hard_reset write_flash \
+    --flash_mode dio --flash_size 4MB --flash_freq 40m \
+    0x20000  klc_ota_0.bin \
+    0x1E0000 klc_ota_1.bin \
+    0x3A0000 klc_storage.bin \
+    0x10000  klc_otadata.bin
+```
+
+`0x10000 klc_otadata.bin` is what re-selects the slot that was running before
+the migration; without it the bootloader uses whatever `idf.py flash` left
+behind (`ota_0`, `VALID`). Then verify:
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_led_lamp
+timeout 1m idf.py -p /dev/ttyUSB1 monitor > /tmp/klc_rollback.log
+grep 'Firmware:' /tmp/klc_rollback.log         # version/partition of the OLD image
+grep -E "mqtt_cfg: loaded mqtt.json" /tmp/klc_rollback.log   # port=8883, auth_mode=1
+grep -E "ThingsBoard|synchroniz" /tmp/klc_rollback.log        # TB connect + sync
+! grep -q 'Backtrace:' /tmp/klc_rollback.log
+```
+
+The verification step is mandatory: the version line must be the pre-migration
+version, `mqtt_cfg` must report the restored document (`hostname`/`port=8883`,
+`auth_mode=access_token`), the ThingsBoard session must connect and reach the
+desired-state synchronization, and no `Backtrace:` may appear. Restore the
+storage dump **before** rebooting, otherwise the HA broker document (`port=8884`,
+`auth_mode=mtls`) is still on the volume and the ThingsBoard image fails its TLS
+gate (that mismatch is risk R5).
+
+**(B) Factory reset, then re-provision ThingsBoard.**
+
+If the storage dump is unusable (or the operator wants a clean device), the
+in-band reset of §2.4 row 4 is the recovery path:
+
+1. Hold the factory-reset button (default GPIO0) for `CONFIG_KLC_FACTORY_RESET_HOLD_MS`
+   (5 s). `factory_reset_erase()` blinks the lamp, forces the output off, erases
+   the saved Wi-Fi credential and clears `/state`, then restarts. The documents
+   under `/config` and `/cert` are **not** touched by the reset.
+2. Flash the ThingsBoard-profile image from the same tree (D1 keeps it
+   buildable): `idf.py fullclean && idf.py build && idf.py -p /dev/ttyUSB1 flash`.
+3. The device comes up with no saved credential, so the NETWORK gate hands over
+   to the provisioning portal (PROVISIONING). Re-provision Wi-Fi through the
+   portal, then restore the ThingsBoard documents — either from the step 1
+   storage dump, or by re-running the ThingsBoard provisioning flow:
+
+   ```bash
+   # from the storage backup (only /config/mqtt.json, identity.json and
+   # provisioning.json are needed; the HA /cert material may stay)
+   python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+       --before default_reset --after hard_reset write_flash \
+       --flash_mode dio --flash_size 4MB --flash_freq 40m \
+       0x3A0000 "$BACKUP/klc_storage.bin"
+   ```
+4. Verify as in path (A): version line, `mqtt_cfg: loaded mqtt.json … port=8883
+   auth_mode=1`, ThingsBoard connect + desired-state sync, no `Backtrace:`.
+
+#### 8.3.8 `factory_reset` semantics under both document sets
+
+The reset is unchanged by the migration and is the last-resort recovery signal
+(§2.4 row 4):
+
+* after a reset the saved Wi-Fi credential is gone, so the device returns to
+  **PROVISIONING** and the portal comes up — verified on the host by
+  `tests/ha_migration` (`wifi_config_load()` reports no credential after the
+  erase, which is the predicate the platform fallback controller and the
+  product NETWORK gate read);
+* **neither broker document is trusted** afterwards: a stored `mqtt.json`
+  (HA or ThingsBoard) alone authorizes nothing. There is no session, no applied
+  verified transport, the fail-off barrier stays latched, and
+  `mqtt_cfg_release_for_external_session()` refuses
+  (`MQTT_CFG_ERR_NOT_APPLIED`) even if the transport falsely reports
+  "connected". A broker document that fails the verified-TLS policy is refused
+  and latches the fail-off;
+* the reset deletes no document, so the rollback stays a matter of restoring the
+  document set and the image — it is never a re-identification of the device.
+
+#### 8.3.9 What this procedure never does
+
+No step prints, copies or commits key material or a token; the provisioning and
+migration scripts report only paths, sizes and SHA-256 prefixes. No backup dump
+is stored inside the repository, and `git status --porcelain` must be clean at
+the end of the migration and of the rollback. The submodule is not modified by
+any step.
+
+#### 8.3.10 What TASK-509 delivered and verified
+
+| Item | Where |
+| --- | --- |
+| The migration generator (rewrites `/config/mqtt.json`, reuses the stored `integration_id`, never reads `identity.json`/`provisioning.json`, refuses a path inside the repository) | `scripts/manufacturing/generate_ha_payload.py` |
+| `--self-test`: the `app_config` schema mirror (2/1) rejection matrix, the `mqtt_cfg` v1 matrix, the fixture byte-equality assertion, the "only `config/mqtt.json` is written" rule, idempotency and the legacy-document abort | `python3 scripts/manufacturing/generate_ha_payload.py --self-test` → `self-test: 0 failure(s)` |
+| The proof that the schema-2 device document needs no change, with the **real** C validators on the real LittleFS backend, plus the preserved `factory_reset` semantics | `tests/ha_migration` (`ha_migration_tests`, 9 cases) |
+| The fixtures shared by both gates (byte-identical to the generator output) | `tests/ha_migration/fixtures/{device_v2,manufacturing_v1,ha_mqtt,tb_mqtt_v1}.json` |
+| CI: the generator self-test and the new host project | `.github/workflows/build.yml` (`ha_migration` in `projects=(…)`, `generate_ha_payload.py --self-test` in the tooling step) |
+| Gate: the workflow carries the generator self-test and the fixtures exist | `scripts/ci/check_migration_gates.py` |
+| Operator documentation of both scripts | `scripts/manufacturing/README.md` |
+
+A round-trip rehearsal of §8.3.5 with the real `littlefs_util` (a synthetic
+storage image reproducing the ThingsBoard document set, no device) showed the
+migrated image with `/config/device.json`, `/config/manufacturing.json`,
+`/config/identity.json` and `/config/provisioning.json` at their **original
+SHA-256 values** and only `/config/mqtt.json` changed
+(`sha256:bb6a91ca523ee2d1…`, the HA mTLS contract), and a second run reporting
+"no change".
+
+Recorded gates at TASK-509: host matrix **14 projects / 25 CTest tests, 0
+failures**; `idf.py fullclean && idf.py build` **pass** for both profiles;
+`python3 server/scripts/test_pki.py` **pass** (6 tests); both tooling
+`--self-test`s **0 failure(s)**; `check_migration_gates.py` **1 pre-existing
+failure** (the README pin of §1, owned by TASK-516).
+
+The serial flash + monitor check is **not run** by this task, on purpose: this is
+an automatable (host + build gated) task, and §8.3.4 requires the backup of the
+`ota_0`/`otadata` state that is currently on the board *before* anything is
+written. Flashing here would overwrite exactly the pre-migration state TASK-512
+has to record. The board is left untouched for TASK-512, which owns that check
+and its acceptance record (§7.1).
 
 ## 9. Definition of done of TASK-500
 
