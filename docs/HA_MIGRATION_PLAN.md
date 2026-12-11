@@ -1,0 +1,716 @@
+# hq_led_lamp — Home Assistant migration: design and adopted decisions (TASK-500)
+
+Status: **design only**. This document is the design counterpart of the task
+list `hq_led_lamp-tasks.md` (TASK-500–TASK-517). TASK-500 changes no product
+file: the only tracked change it produces is this document.
+
+Scope of the evidence in this file is the **product** side. The platform
+contracts (verified TLS composition, broker last will, dimmable light entity)
+are not repeated here; they are recorded in
+[`platform/hq_platform/docs/adr/0002-ha-product-enablement.md`](../platform/hq_platform/docs/adr/0002-ha-product-enablement.md)
+("Gap evidence" G1/G2/G3, "Decisions" P1–P4, "Instruction for `hq_led_lamp`").
+Only product-side findings, the mapping of every ThingsBoard dependency to its
+Home Assistant counterpart, the decisions and the risk register are recorded
+here.
+
+## 1. Revisions inspected
+
+| Item | Value | How it was read |
+| --- | --- | --- |
+| Parent repository HEAD | `359dc4beb258f43ce6de02b74e6a36801e7bb456` (`359dc4b`, branch `feature/ha_integration`) | `git rev-parse HEAD` |
+| Recorded submodule gitlink | `0ac5328b02ff3ea0811a3b683c3668e54a5aba73` | `git submodule status` |
+| Checked-out submodule revision | `0ac5328b02ff3ea0811a3b683c3668e54a5aba73` (branch `main`, clean) | `git -C platform/hq_platform rev-parse HEAD` |
+| Platform closeout revision the gitlink descends from | `1f9cdc7` — `git merge-base --is-ancestor 1f9cdc7 0ac5328` succeeds; the range is 2 commits (`f23ed50`, `0ac5328`) | `git -C platform/hq_platform log --oneline 1f9cdc7..HEAD` |
+| What those 2 commits change | documentation only: `README.md`, `docs/adr/0002-ha-product-enablement.md`, `docs/adr/README.md` | `git -C platform/hq_platform diff --name-status 1f9cdc7 0ac5328` |
+
+Consequence: the platform changes this product depends on (ADR 0002 G1/G2/G3,
+closed by TASK-029–TASK-033) are present in the pinned gitlink. **No re-pin is
+needed for TASK-502**; the gitlink `0ac5328` is the evidence revision below and
+is cited as `0ac5328:<path>:<line>`.
+
+Every line number in this document is valid at `0ac5328` (the checked-out
+submodule) and at the product HEAD `359dc4b`.
+
+### Pre-existing repository inconsistency found during this audit
+
+`README.md:130–131` still claims `platform/hq_platform` is pinned to
+`0726ba98255f27fa8146f57c6af58526cf85ea6e` while the gitlink is `0ac5328`.
+`python3 scripts/ci/check_migration_gates.py` therefore fails its first gate on
+the unmodified tree:
+
+```
+FAIL: README pin equals the gitlink (0ac5328b02ff)
+  README: 0726ba98255f27fa8146f57c6af58526cf85ea6e
+  gitlink: 0ac5328b02ff3ea0811a3b683c3668e54a5aba73
+== 1 failure(s)
+```
+
+This is **not** fixed by TASK-500 (DoD: only this document changes). It is
+recorded as an input of TASK-516 (documentation pass), which must update the
+pin line together with the profile documentation.
+
+## 2. ThingsBoard dependency inventory reachable from `main/app_main.c`
+
+`main/app_main.c` includes `tb_client.h` (`:159`), `tb_application.h` (`:158`),
+`tb_provisioning.h` (`:160`), `ota_manager.h` (`:156`) and
+`ota_boot_confirm.h` (`:155`); `main/CMakeLists.txt:53–58` lists
+`hq_thingsboard tb_application tb_provisioning ota_manager` in REQUIRES, so the
+whole ThingsBoard closure is part of the current product image.
+
+### 2.1 ThingsBoard symbols and state in `app_main.c`
+
+| Dependency | Location (`main/app_main.c`) | What it does today |
+| --- | --- | --- |
+| `tb_client_t *s_tb_client` | `:165` | the one ThingsBoard session handle |
+| `s_tb_connected_pending` | `:166` | connect event deferred to the supervisor (`:173–181`) |
+| `s_tb_needs_provisioning` | `:167`, set `:987`, `:1049` | "bootstrap enrollment still owed" mode |
+| `s_provisioning_config` | `:168` | `tb_provisioning_load()` output (device name, provision key/secret) |
+| `s_auth_reject_count`, `s_reprovision_*` | `:169–171`, `:1041–1049` | credential-rejection counter and re-provisioning backoff |
+| `thingsboard_on_connected` | `:173–181` | defers `tb_application_on_connected()` to the supervisor |
+| `thingsboard_on_disconnected` | `:183–193` | `ota_manager_on_disconnected()` + `tb_application_on_disconnected()` |
+| `thingsboard_on_connect_failure` | `:195–204` | clears the pending flag, notifies `tb_application` |
+| `service_thingsboard_connection` | `:206–222` | runs the deferred `tb_application_on_connected()` / `ota_manager_on_connected()` |
+| `thingsboard_rssi` | `:362–365` | RSSI supplier for the telemetry record |
+| `initialize_thingsboard_client` | `:876–921` | builds `tb_client_config_t` from the applied broker URL and the identity, then `tb_client_init()` + `tb_application_init()` |
+| `destroy_thingsboard_session` | `:923–936` | `tb_application_deinit()` + `tb_client_disconnect()` + `tb_client_deinit()` |
+| `create_thingsboard_session` | `:938–959` | `mqtt_cfg_load_and_apply()` then `initialize_thingsboard_client()` |
+| `load_configuration` | `:969–998` | product documents -> identity -> **bootstrap `tb_provisioning_load()` fallback** -> session creation |
+| `connect_verified_tls` | `:1020–1107` | identity gate, `mqtt_cfg_connect()` (the fail-off release), auth-reject re-provisioning, `tb_provisioning_enroll()` |
+| `init_ota_boot_confirm` | `:290–305`, called `:1450` | OSAL boot-confirmation init (integration-neutral) |
+| `init_ota_manager` | `:307–327`, called `:1465` | `ota_manager_init()` with the `CONFIG_KLC_OTA_*` policy |
+| `ota_on_event` / `ota_on_indicator` / `ota_restart` | `:228–267` | OTA lifecycle -> `app_state`, progress blink (releases the barrier itself at `:260`), restart |
+| supervisor gate `APP_STATE_PROVISIONING` | `:1269–1282` | bookkeeping only; the platform Wi-Fi fallback controller owns the portal |
+| supervisor gate `APP_STATE_TLS` | `:1284–1300` | `connect_verified_tls()` -> `TLS_CONNECTED` / `TLS_FAILED` |
+| supervisor gate `APP_STATE_SYNC` | `:1302–1314` | `tb_application_poll()` + `tb_application_is_synchronized()` -> `SYNC_COMPLETE`, then `ota_manager_request_check()` |
+| supervisor gate `APP_STATE_ONLINE` | `:1316–1337` | `ota_boot_confirm_poll()`, `tb_application_poll()`, `take_firmware_hint()`, `ota_manager_poll()`, Wi-Fi loss detection |
+| supervisor gate `APP_STATE_OTA` | `:1381–1392` | `tb_application_poll()` (RPC/attributes keep running during the update) + `ota_manager_poll()` |
+
+The SYNC state and its events exist in the product only because the profile
+enables the platform gate: `components/app_state/include/app_state.h:44` and
+`:62–63` alias `HQ_APP_STATE_SYNC` / `HQ_APP_EVENT_SYNC_*` unconditionally,
+while the platform declares them under `#if HQ_APP_GATE_SYNC_ENABLED`
+(`0ac5328:src/core/hq_app_services/include/hq_app_state.h:361–363`,
+`:399–403`). With `HQ_APP_GATE_SYNC` off those aliases have no referent, so the
+HA profile must gate them too (a product source change, not a submodule
+change) — TASK-502/503A.
+
+### 2.2 Product components behind those symbols
+
+| Component | Platform primitives it calls | Location |
+| --- | --- | --- |
+| `components/tb_application` | `tb_attributes_*`, `tb_rpc_*`, `tb_state_sync_*`, `tb_telemetry_*`, `tb_client_*` | `tb_application.c:70–74` |
+| `components/tb_provisioning` | `tb_enrollment_enroll()` (bootstrap claim/enrollment) | `tb_provisioning.c:9`, `:197–212` |
+| `components/ota_manager` | `tb_ota_manager_*` (download/apply lifecycle) | `ota_manager.c:8`, `:63`, `:78–98` |
+| `components/ota_manager` (`ota_boot_confirm.c`) | `osal_ota_init()` / `osal_ota_needs_confirmation()` / `osal_ota_confirm_running_image()` — **no ThingsBoard dependency** | `ota_boot_confirm.c:10–12` |
+| `components/mqtt_cfg` | `mqtt_config_apply_verified()` (`:979`), `mqtt_config_invalidate_verified()` (`:794`, `:822`, `:882`, `:924`), `mqtt_config_get_verified_server_url()` (`:1025`, `:1131`), `mqtt_app_set_safety_callbacks()` (`:1165`), `mqtt_app_init()` / `mqtt_app_deinit()` (`:1168`, `:1126`, `:1141`, `:1152`, `:1231`) | `components/mqtt_cfg/mqtt_cfg.c` |
+
+### 2.3 Mapping to the HA profile: counterpart or explicit gap
+
+| # | ThingsBoard dependency | HA-profile counterpart | State |
+| --- | --- | --- | --- |
+| 1 | `tb_client` session (connect/publish/subscribe) | `hq_integration_init()` / `_status()` / `_publish_state()` / `_on_command()` / `_deinit()` own the single MQTT session (`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:759–879`, `:881–911`) | **covered** (TASK-506) |
+| 2 | `tb_application` desired-state synchronization (`tb_state_sync`, shared attributes `power`/`brightness` authoritative) | **none** — Home Assistant has no desired-state synchronization; the platform HA profile disables the gate (`0ac5328:defconfig/smart_home_ha.defconfig:74`, `0ac5328:Kconfig:136–144`) | **gap** -> decision **D5** |
+| 3 | `tb_application` server-side RPC control (`setPower`, `setBrightness`, `setState`, `getState`, `setColor`) | one command handler on `hq_integration_on_command()` receiving `set_light` / `set_brightness`, answering on `.../cmd/<name>/res` (`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:629–714`) | **covered** by TASK-504A |
+| 4 | `tb_application` telemetry record (`power`, `brightness`, `pwm_duty`, `connection_state`, `hardware`, `uptime_ms`) | `hq_integration_publish_state()` with the platform document `{"light":{"on":...,"brightness":...},"uptime_ms":...,"state":...}` plus the product members `pwm_duty` / `connection_state` (`0ac5328:src/integrations/hq_integration/include/hq_integration.h:421–477`) | **covered** by TASK-504 |
+| 5 | `tb_application_take_firmware_hint()` (`fw_*` shared attributes) | **none** — no Home Assistant equivalent | **gap**, part of **D3** |
+| 6 | `tb_provisioning` bootstrap enrollment + `/config/provisioning.json` | **none** — HA devices authenticate with an mTLS client certificate installed by the provisioning channel | **gap** -> **D6** (TASK-508) |
+| 7 | `device_identity` (`/config/identity.json`, TB access token) feeding `tb_client_config_t` | the HA profile identifies the device by `integration_id` from the schema-2 `device.json` (`components/app_config/include/app_config.h:255–267`) and by its client certificate; the token record is not used | **gap** (intentional: the certificate replaces the token) |
+| 8 | auth-rejection re-provisioning loop (`:1041–1049`, `CONFIG_KLC_AUTH_REJECT_REPROVISION_THRESHOLD`) | **none** — a rejected certificate/CA is a configuration error; the device stays fail-off and parks SAFE_OFF | **gap**, accepted (risk R5) |
+| 9 | `ota_manager` / platform `tb_ota_manager` | `CONFIG_HQ_OTA_HTTP` exists in the platform but has no caller (`0ac5328:docs/adr/0002-ha-product-enablement.md:560–583`); `tb_ota_manager` needs a ThingsBoard session | **gap** -> **D3** = (c) defer, manual serial OTA |
+| 10 | `ota_boot_confirm` (OSAL boot confirmation, L5) | unchanged — `osal_ota_*` is integration-neutral (`components/ota_manager/include/ota_boot_confirm.h:5–27`) | **retained** in every profile |
+| 11 | SYNC gate (`CONFIG_HQ_APP_GATE_SYNC`) | disappears with the integration choice: the symbol `depends on HQ_THINGSBOARD` (`0ac5328:Kconfig:136–144`), so the HA profile has no SYNC state or event at all | **removed by the profile**, wired in TASK-506A |
+| 12 | TLS gate | kept, but readiness becomes `hq_integration_status()` -> `HQ_INTEGRATION_CONNECTION_READY` after the discovery documents were published (`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:974–983`) instead of `mqtt_cfg_connect()` returning `MQTT_CFG_OK` | **kept**, redefined in TASK-506A |
+| 13 | PROVISIONING gate (Wi-Fi portal) | unchanged — the platform Wi-Fi fallback controller plus `components/wifi_provisioning_manager`; not ThingsBoard | **retained** (no change) |
+| 14 | fail-off release inside `mqtt_cfg_connect()` (`components/mqtt_cfg/mqtt_cfg.c:1206`) | the platform integration owns the session, so the release must come from a bridge that observes the verified session | **gap** -> **D8** / TASK-504B |
+| 15 | `tb_application`'s own `lamp_control_release_fail_off()` (`components/tb_application/tb_application.c:383`) | must **not** exist in `ha_application`: the only HA release is the D8 bridge | **gap**, constraint on TASK-504A/506A |
+
+Nothing else in `main/app_main.c` is ThingsBoard-specific: `mongoose_process`,
+`network_manager`, `wifi_provisioning_manager`, `lamp_fs`, `app_config`,
+`factory_reset`, `app_state` and `lamp_control` are integration-neutral and are
+kept unchanged. TASK-503/503A only move the ThingsBoard glue behind
+`main/session.h`.
+
+### 2.4 The fail-off barrier as it stands (the D8 starting point)
+
+The barrier itself is product-owned and integration-neutral:
+`lamp_control_force_inactive()` latches it
+(`components/lamp_control/lamp_control.c:520–538`, latch at `:533`), every
+`lamp_control_apply_state()` is then rejected with
+`LAMP_ERR_BLOCKED_BY_FAIL_OFF` (`:485–496`), and
+`lamp_control_release_fail_off()` is the only re-enable transition
+(`:540–551`). A fresh `lamp_control_init()` also clears it (`:358–361`).
+
+There are four release call sites in the product today, in two distinct
+classes:
+
+* **session-coupled** — released because a broker session became usable
+  (rows 1 and 2). These are the sites D8 replaces or removes.
+* **operator-coupled** — released because an on-device operator action owns
+  the output for the duration of its own indicator routine (rows 3 and 4).
+  These are *not* broker sessions and survive the profile switch unchanged.
+
+| # | Call site | Context | HA-profile fate |
+| --- | --- | --- | --- |
+| 1 | `components/mqtt_cfg/mqtt_cfg.c:1206` | inside `mqtt_cfg_connect()`, after the verified session is up | **must not run** — `mqtt_cfg_connect()` is never called (D8); replaced by the TASK-504B release |
+| 2 | `components/tb_application/tb_application.c:383` | before applying a synchronized desired state | **removed with the component** (D1/D5) |
+| 3 | `main/app_main.c:260` | `ota_on_indicator()`, the OTA progress blink | retained as-is (the OTA owner owns the output) |
+| 4 | `main/app_main.c:380` | `factory_reset_blink()`, the confirmation blink inside `factory_reset_erase()` (`main/app_main.c:419–433`), compiled in by default via `CONFIG_KLC_FACTORY_RESET_ENABLE=y` (`sdkconfig.defaults:59`); reachable when the reset button is held through `poll_factory_reset()` (`main/app_main.c:464–472`, polled from `supervise_network_gate()` at `:680` and from `supervise_iteration()` at `:1123`), i.e. while the machine is parked in a gate or `SAFE_OFF` | **retained** — the physical factory-reset indicator is an operator-owned output exactly like row 3; it must stay available in the HA profile because it is the last-resort recovery signal. TASK-504B/506A must review that it is *not* removed and must not treat it as a session release, and TASK-509 keeps the reset path functional with the HA documents. TASK-514 exercises it (criterion 514.8) so the D8 release is not mistaken for the only release |
+
+Note that row 4 runs *before* `lamp_control_force_inactive()` in
+`factory_reset_erase()` (`main/app_main.c:422–423`), so the blink is
+deliberately allowed to light an otherwise fail-off lamp; it is not evidence of
+a broker session and must never be reused as one.
+
+Consequently, after TASK-504B/506A the TASK-504B bridge is the single
+**session-driven** release path of the HA profile — the only release that can
+make the lamp reachable from Home Assistant — while the two operator-coupled
+indicator paths (rows 3 and 4) remain. That split is why D8 is a recorded
+decision and not an implementation detail: it fixes which of the session-coupled
+calls the HA profile keeps (none) and where the replacement lives.
+
+## 3. Broker and certificate configuration on the product side
+
+### 3.1 What `components/mqtt_cfg` owns today (and keeps for the HA profile)
+
+1. **Load** — `mqtt_cfg_load()` reads `/config/mqtt.json` with a bounded read
+   (`MQTT_CFG_MAX_FILE_BYTES` = 2048,
+   `components/mqtt_cfg/include/mqtt_cfg.h:92`) through the OSAL and parses it
+   strictly: the key set is fixed
+   (`components/mqtt_cfg/mqtt_cfg.c:523–527`), the whole input must be consumed
+   and NUL escapes are rejected (`:840–852`), and parsing goes into a temporary
+   so a rejected document never overwrites the last known-good configuration
+   (`:854–870`).
+2. **Validate** — `mqtt_cfg_validate_fields()` (`:707–775`) enforces schema
+   version 1 (`:714–717`), a DNS-shaped hostname that is never an IP literal
+   (`:718–721`), the port range (`:725–728`), `tls_mode == "mqtts"` only
+   (`parse: :625–629`), a mandatory CA path under `/cert` (`:749–755`) and, for
+   `auth_mode: "mtls"`, both client paths under `/cert` (`:757–773`).
+   `skip_verify` is accepted only as `false`; `true` is
+   `MQTT_CFG_ERR_SKIP_VERIFY` (`:631–643`). The `/cert` rule is
+   `mqtt_cfg_path_under_cert()` (`:365–394`): bounded terminator, the `/cert/`
+   prefix, a non-empty remainder, no `..`.
+3. **Apply** — `mqtt_cfg_apply()` (`:896–997`) builds
+   `mqtts://<hostname>:<port>` (`MQTT_CFG_ADDRESS_FMT` at `:44`, formatted at
+   `:953–959`) and hands the three certificate paths to
+   `mqtt_config_apply_verified()` (`:962–979`); every rejection forces the lamp
+   inactive through `mqtt_cfg_fail_off()` (`:170–180`).
+4. **Connect** — `mqtt_cfg_connect()` (`:1104–1267`) requires the applied latch
+   (`:1120–1140`), tears down a foreign session (`:1152`), installs its safety
+   callbacks (`:1165`), starts `mqtt_app_init()` (`:1168`) and releases the lamp
+   fail-off barrier **only** in the success branch while holding the module lock
+   (`:1206`).
+
+The product therefore already holds exactly the material the platform
+integration needs: an `mqtts://` endpoint plus `ca_path`, `client_cert_path` and
+`client_key_path`, all expressed as logical `/cert/...` store paths
+(`mqtt_cfg.h:35–42`).
+
+### 3.2 How the HA profile passes them to the platform
+
+The pinned integration validates the configuration and owns the session
+(`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:759–879`):
+
+* endpoint form: `mqtt://` or `mqtts://` only (`endpoint_is_supported()`,
+  `:272–276`);
+* endpoint/TLS matrix (`transport_config_is_valid()`, `:306–331`): TLS material
+  on a plaintext endpoint is rejected, `mqtts://` without a CA is rejected, a
+  half-specified client identity is rejected;
+* the configuration is copied into owned buffers (`:787–811`) and the three
+  topic names are built (`:815–830`);
+* `configure_transport()` (`:342–394`) routes an `mqtts://` endpoint through
+  `mqtt_config_apply_verified()`: address, `client_id` = `integration_id`,
+  `username` = `integration_id` (`:369`), `password` = `credential`, `ca_path`
+  (`:371`) and the optional `client_cert_path` / `client_key_path` (`:372–377`,
+  `NULL` when blank). The plaintext branch invalidates any verified snapshot
+  first (`:353–367`), so a stale fail-closed gate can never block the session;
+* the availability will is registered **before** `mqtt_app_init()` (`:863`,
+  `:869`);
+* `hq_integration_deinit()` publishes `offline`, flushes it for
+  `HA_OFFLINE_FLUSH_MS` = 100 ms (`:92`), clears the will, stops the transport
+  and invalidates the verified snapshot (`:881–911`).
+
+On the platform side, `mqtt_config_apply_verified()`
+(`0ac5328:src/connectivity/hq_mqtt/mqtt_config.c:662–757`) is what makes the
+session *verified*: it turns TLS on, clears `SKIP_VERIFY` (`:703–704`), requires
+a `/cert/`-rooted CA (`verified_cert_path()`, `:596–600`), resolves the PEM
+material and registers the configuration-owner reconnect gate (`:752`), so
+`mqtt_config_verified_is_current()` (`:759–788`) re-validates every reconnect
+against the applied snapshot. That contract is recorded in ADR 0002 (P1, "Closed
+by TASK-033") and is not repeated here.
+
+Product consequence — the design input for TASK-504B and TASK-506:
+
+> In the HA profile the product never calls `mqtt_cfg_apply()`,
+> `mqtt_cfg_load_and_apply()` or `mqtt_cfg_connect()`. It **loads and
+> validates** `/config/mqtt.json` with the existing validators and exports the
+> endpoint plus the three `/cert` paths; `hq_integration_init()` applies the
+> verified transport itself and rejects every unverified combination.
+> `mqtt_cfg_connect()` stays the ThingsBoard-profile path only (decision
+> **D8**).
+
+The export is `mqtt_cfg_get_integration_params()` and the release is
+`mqtt_cfg_release_for_external_session()` (TASK-504B). Neither exists yet —
+`grep -n 'integration_params\|release_for_external' components/mqtt_cfg/*.c
+components/mqtt_cfg/include/*.h` is empty at this revision.
+
+### 3.3 What the HA profile must *not* do
+
+Verified against the pinned sources, these are the ways a product can break the
+platform composition, and none of them may appear in `main/`:
+
+| Prohibited action | Why (platform evidence) |
+| --- | --- |
+| calling `mqtt_config_apply_verified()` itself | the adapter is the single owner of the snapshot; a second apply is the rejected "external transport owner" composition (`0ac5328:docs/adr/0002-ha-product-enablement.md:286–297`, `0ac5328:README.md:494–498`) |
+| calling `mqtt_config_set_*()` after init | a mutated value fails `verified_config_gate()` and the reconnect is refused with `MQTT_CONNECT_FAILURE_REASON_CONFIG_REJECTED` (`0ac5328:src/connectivity/hq_mqtt/mqtt_config.c:656–660`, `:752`) |
+| registering a broker last will | `mqtt_app_set_will()` replaces the whole will, so the integration's availability will would be lost (`0ac5328:src/connectivity/hq_mqtt/include/mqtt_app.h:208–232`) |
+| calling `mqtt_app_init()` / `mqtt_app_deinit()` | the second transport owner; `mqtt_cfg_connect()` does exactly this (`components/mqtt_cfg/mqtt_cfg.c:1152`, `:1168`) and is excluded by D8 |
+| calling `mqtt_app_set_safety_callbacks()` | the safety-observer slot belongs to the platform safety owner (`0ac5328:src/connectivity/hq_mqtt/include/mqtt_app.h:145–165`) |
+| publishing its own discovery documents | duplicate entity set for the same node id (decision **D2**) |
+| registering the command handler before init | `hq_integration_on_command()` returns `HQ_INTEGRATION_ERR_NOT_INITIALIZED` (`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:940–945`); and `HQ_INTEGRATION_ERR_TRANSPORT` there only means "retried on the next call", never an error |
+
+## 4. Platform HA wire contract (product view)
+
+The topics, the discovery documents and the availability semantics belong to the
+pinned platform; the product only publishes state and answers commands. The
+platform record is ADR 0002 (G2/G3, P2/P3); this section is the product-facing
+view the implementation tasks must satisfy.
+
+### 4.1 Topics under `hq/v1/<site>/<id>/...`
+
+| Purpose | Topic | Where it is built |
+| --- | --- | --- |
+| retained state document | `hq/v1/<site>/<id>/state` | `0ac5328:src/integrations/hq_homeassistant/ha_discovery.c:351–360`; contract `0ac5328:contracts/mqtt.asyncapi.yaml:89–102` |
+| availability (`online` / `offline`) | `hq/v1/<site>/<id>/availability` | `ha_discovery.c:363–372`; contract `mqtt.asyncapi.yaml:55–70` |
+| command subscription filter | `hq/v1/<site>/<id>/cmd/+` | `ha_discovery.c:387–396` |
+| command result | `hq/v1/<site>/<id>/cmd/<name>/res` | `ha_integration.c:699–709` (`strcat(result_topic, "/res")` at `:706`); contract `mqtt.asyncapi.yaml:141–156` |
+| discovery document per entity | `homeassistant/<component>/<id>/<object_id>/config` | `0ac5328:src/integrations/hq_homeassistant/include/ha_discovery.h:75`; `ha_discovery.c:398–418` |
+
+`<site>` defaults to `default` when `site_id` is empty (`ha_discovery.c:29`,
+`:77`), and `<id>` is the `integration_id` of `hq_integration_config_t`, which is
+also the MQTT client id and the discovery node id
+(`0ac5328:src/integrations/hq_integration/include/hq_integration.h:183–190`).
+
+### 4.2 Discovery and the native dimmable light
+
+The integration publishes one discovery document per entity of the platform
+entity set after every connect and before it reports READY
+(`publish_discovery()`, `ha_integration.c:409–442`, called from
+`ha_integration_on_connect()` at `:726`; READY follows at `:974–983`). The set is
+`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:149–180`:
+
+| Entity | Component | Reads (template) | Commands |
+| --- | --- | --- | --- |
+| `light` | `light` (dimmable) | `{{ 'ON' if value_json.light.on else 'OFF' }}`; brightness `{{ value_json.light.brightness }}`; `brightness_scale` = `HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX` | `set_light`, `set_brightness` |
+| `uptime` | `sensor` | `{{ value_json.uptime_ms }}` (ms, `measurement`) | — |
+| `online` | `binary_sensor` | `{{ 'ON' if value_json.state == 'online' else 'OFF' }}` (`connectivity`) | — |
+
+The light is a **single dimmable entity**, not a switch plus a separate
+brightness control: `state_value_template` and `brightness_value_template` read
+the same state document, both commands stay on the `cmd/<name>` namespace, and
+`on_command_type` is left at Home Assistant's default (`last`) so a brightness
+change is published before the on command
+(`0ac5328:src/integrations/hq_homeassistant/include/ha_discovery.h:171–190`,
+`:390–402`). The product must therefore publish exactly `light.on` and
+`light.brightness`; publishing its own discovery documents would duplicate the
+platform entity (decision **D2**).
+
+Product state document — the members the templates read plus the product's own
+diagnostics:
+
+```json
+{
+  "light": { "on": true, "brightness": 42 },
+  "state": "online",
+  "uptime_ms": 1234,
+  "pwm_duty": 4200,
+  "connection_state": "online"
+}
+```
+
+`light.brightness` is `0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX`
+(`0ac5328:src/integrations/hq_integration/include/hq_integration.h:129`), which
+matches the product range `LAMP_BRIGHTNESS_MIN..LAMP_BRIGHTNESS_MAX`
+(`0..100`, `components/lamp_control/include/lamp_control.h:119–122`) exactly, so
+no scaling is needed in either direction; `pwm_duty` keeps the product's
+`LAMP_DUTY_SCALE` units (`0..10000`, `lamp_control.h:128–134`).
+
+Reference implementation: `0ac5328:examples/smart_home_ha/smart_home_ha.c` —
+`smart_home_publish_state()` (`:263–290`) builds the document and
+`smart_home_on_command()` (`:381–470`) answers `set_light` (Home Assistant's
+`ON`/`OFF` and `{"on":true}`; brightness restored when switching on at 0) and
+`set_brightness` (0 = off, out of range rejected, never clamped). The example
+README documents the same table (`0ac5328:examples/smart_home_ha/README.md:151–202`)
+and passes the three `/cert` values at `:673–675`.
+
+### 4.3 Availability: birth message, clean shutdown and last will
+
+| Event | Producer | Payload | Evidence |
+| --- | --- | --- | --- |
+| session comes up (and on every reconnect) | the integration, birth message | `online`, QoS 1 | `ha_integration.c:730` |
+| clean `hq_integration_deinit()` | the integration, before the MQTT DISCONNECT | `offline`, QoS 1 | `ha_integration.c:883–896` |
+| session ends without a DISCONNECT (power cut, panic, RF loss) | **the broker**, through the registered will | `offline`, **retained**, QoS 1 | `register_availability_will()`, `ha_integration.c:477–498`; applied to the CONNECT at `0ac5328:src/connectivity/hq_mqtt/backends/mongoose/mqtt_backend_mongoose.c:311–319` |
+
+The will is a CONNECT property and consumer-owned state outside `mqtt_config`, so
+it cannot influence the verified-TLS snapshot
+(`0ac5328:src/connectivity/hq_mqtt/include/mqtt_app.h:98–241`). The product
+registers no will of its own: `mqtt_app_set_will()` replaces the whole will, so a
+product will would silently displace the integration's
+(`mqtt_app.h:208–232`).
+
+### 4.4 Product-side finding: only the availability will is actually retained
+
+The contract marks the availability, meta, state and screen channels as retained
+(`0ac5328:contracts/mqtt.asyncapi.yaml:67`, `:84`, `:99` — `x-hq-retained: true`)
+and `0ac5328:docs/CONTRACTS.md:260–264` says the birth and shutdown availability
+messages are retained too. **The transport does not do that on the wire.** Every
+publication of the integration goes through `mqtt_app_post_data()`
+(discovery `ha_integration.c:431`, availability `:456`, state `:929`, command
+result `:708`), and:
+
+* the queued command carries type, topic, message and QoS only — `mqtt_cmd_t`
+  has no retain member (`0ac5328:src/connectivity/hq_mqtt/mqtt_app.c:59–64`);
+* `mqtt_app_post_data()` therefore cannot express retain (`mqtt_app.c:1711–1737`);
+* the publish path passes QoS only (`handle_cmd_publish()`, `mqtt_app.c:990–1015`)
+  and the backend `memset`s its options and sets `qos`, `topic`, `version` and
+  `message`, leaving `opts.retain` at `false`
+  (`mqtt_backend_mongoose.c:356–373`; the field exists at
+  `0ac5328:src/connectivity/hq_mongoose/mongoose.h:4017`);
+* the only retain bit in the MQTT component is `mqtt_will.retain`
+  (`mqtt_app.c:166–172`, applied at `:774`).
+
+The platform broker tests match the implementation: retained-replay assertions
+exist only for the availability **will**
+(`0ac5328:tests/hq_homeassistant/ha_will_broker_test.c:575–585`,
+`0ac5328:tests/hq_homeassistant/ha_mtls_broker_test.c:902–955`,
+`0ac5328:tests/mqtt/mqtt_safety_gate_test.c:939–940`), while the discovery/state
+comments assume retention without asserting the bit
+(`0ac5328:tests/hq_homeassistant/ha_broker_test.c:79`,
+`0ac5328:tests/hq_homeassistant/ha_mtls_broker_test.c:750–753`).
+
+Product impact (risk **R7**, not fixed here): after a Home Assistant restart, or
+for any subscriber that connects between two publications, the device state and
+its discovery documents are unknown until the device reconnects and republishes.
+The safety-relevant direction is unaffected — `offline` is retained by the broker
+will. Fixing retention needs a retain parameter on the platform publish path,
+i.e. a new platform task; a product-side workaround (its own MQTT client) is
+excluded by D8. TASK-514 must record the observed behaviour rather than assume
+retention.
+
+### 4.5 Commands
+
+* Subscription filter `hq/v1/<site>/<id>/cmd/+`, QoS 1, established from the
+  application context and never from the transport callback
+  (`update_command_subscription()`, `ha_integration.c:516–546`).
+* The command name is derived from the topic and bounded by
+  `HQ_INTEGRATION_COMMAND_NAME_MAX_LEN` (`ha_integration.c:629–700`).
+* The payload is copied into a bounded buffer (`HA_COMMAND_PAYLOAD_MAX_BYTES` =
+  512, `:56`, `:554–573`) and normalised: a JSON object is passed through, a raw
+  value is wrapped as `{"payload":"ON"}` (`normalize_payload()`, `:585–625`) —
+  which is how Home Assistant's own `ON`/`OFF` reaches the handler.
+* The handler's answer is published on `.../cmd/<name>/res` with QoS 1
+  (`:698–712`); `HQ_INTEGRATION_COMMAND_UNHANDLED` publishes nothing (`:686–688`).
+* The handler runs on the transport thread: it must not block and must not call
+  back into the integration (`hq_integration.h:352–372`), so `ha_application`
+  defers the state publication to the supervisor — the same rule the
+  `smart_home_ha` example follows (`smart_home_ha.c:410–414`).
+
+### 4.6 Gate sequence of the HA profile
+
+Derived from the platform profile, not from product code:
+
+| Gate | HA profile | Evidence |
+| --- | --- | --- |
+| FILESYSTEM → CONFIGURATION | unchanged | `components/lamp_fs`, `components/app_config` |
+| NETWORK → (PROVISIONING) | unchanged | `components/network_manager`, `components/wifi_provisioning_manager` |
+| TLS | waits for `HQ_INTEGRATION_CONNECTION_READY`, i.e. session up **and** discovery published | `0ac5328:src/integrations/hq_homeassistant/ha_integration.c:974–983`; the example does the same at `0ac5328:examples/smart_home_ha/smart_home_ha.c:762–772` |
+| SYNC | **does not exist**: `HQ_APP_GATE_SYNC` depends on `HQ_THINGSBOARD` | `0ac5328:Kconfig:136–144`, `0ac5328:defconfig/smart_home_ha.defconfig:74` |
+| ONLINE | OTA boot confirmation, then periodic state publication | `osal_ota` + TASK-504 |
+
+The HA-profile boot sequence is therefore
+`FILESYSTEM → CONFIGURATION → NETWORK → (PROVISIONING) → TLS → ONLINE`
+(TASK-506A), one state shorter than the ThingsBoard sequence.
+
+## 5. Decisions
+
+Decision date for every adopted default below: **2026-12-11** (the date this
+document was written, TASK-500). D1, D3, D5, D6, D7 and D8 are product
+decisions adopted at the default proposal of the task list; D2 and D4 are not
+choices — they describe the implemented platform contracts and are recorded as
+such.
+
+> **The owner may override an adopted default before its dependent task
+> starts.** The value below is what TASK-500 copies into this file; the project
+> owner may change it by editing this section (and the matching entry in the
+> task list) **before** the first task that depends on it begins. After that
+> task has run, changing an adopted value reopens that task rather than silently
+> changing its scope. No decision blocks TASK-502.
+
+### 5.1 D1 — ThingsBoard future: **retain both profiles until HIL passes**
+
+| Field | Value |
+| --- | --- |
+| Decision | **adopted default**: keep the ThingsBoard glue as a second compile-time product profile (dual-profile build) and decide removal only after the HA HIL stages pass |
+| Alternative | remove `tb_application` / `tb_provisioning` / `tb_ota_manager` once HA is verified |
+| Adopted value | **keep both profiles** (`defconfig/kitchen_led_controller.defconfig` stays the default build; the HA profile is added by TASK-502); removal is re-decided in TASK-517 |
+| Date | 2026-12-11 |
+| Depends on | TASK-502 (profile), TASK-515 (rollback drill provides the evidence), TASK-517 (executes the outcome) |
+| Consequence for this design | every ThingsBoard component stays in the tree, so references to it in this document stay valid; `tests/tb_application` and the ThingsBoard scripts stay in the host matrix (TASK-511) |
+
+### 5.2 D2 — Brightness coverage: **the platform contract, not a choice**
+
+| Field | Value |
+| --- | --- |
+| Contract | the platform publishes a native dimmable `light` entity using `light.on` / `light.brightness` with `set_light` / `set_brightness` commands (`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:149–162`, `0ac5328:src/integrations/hq_integration/include/hq_integration.h:421–465`) |
+| Product obligation | implement that contract and publish **no** duplicate discovery entity |
+| Evidence that it is implemented platform-side | `0ac5328:docs/adr/0002-ha-product-enablement.md:397–420` (P3, "Closed by TASK-031/032") |
+| Consequence | dropping brightness would be an explicit product scope change, not a migration choice. TASK-504 publishes `light.brightness`, TASK-504A answers `set_brightness`, TASK-505 proves the conformance |
+
+### 5.3 D3 — OTA under the HA profile: **adopted default (c) defer**
+
+| Field | Value |
+| --- | --- |
+| Options | (a) enable the platform `HQ_OTA_HTTP` transport in the HA profile, (b) serial / `idf.py flash` only with a documented manual procedure, (c) defer |
+| Adopted value | **(c) defer** — manual OTA, documented; re-decide after HIL |
+| Date | 2026-12-11 |
+| Invariant in every case | `osal_ota` boot confirmation (L5) is retained: `osal_ota_init()` at boot, confirmation only from the ONLINE state (`components/ota_manager/include/ota_boot_confirm.h:5–27`, `main/app_main.c:1321`, `:1450`), and `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` in all three `sdkconfig.defaults*` (`sdkconfig.defaults:23`, `.esp32s3:24`, `.esp32c6:24`) |
+| Depends on | TASK-507 (documents the manual procedure), TASK-515 (rollback drill) |
+| Consequence | the HA profile must not link `tb_ota_manager` (TASK-507); if (a) is selected later it is a **new platform task**, not a silent scope extension (`0ac5328:docs/adr/0002-ha-product-enablement.md:572–583`) |
+
+### 5.4 D4 — Availability contract: **the platform contract, not a choice**
+
+| Field | Value |
+| --- | --- |
+| Contract | the platform registers a retained `offline` broker last will on `hq/v1/<site>/<id>/availability` before the transport starts and publishes `offline` itself on a clean shutdown (`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:477–498`, `:883–896`) |
+| Evidence | `0ac5328:docs/adr/0002-ha-product-enablement.md:308–395` (P2, closed by TASK-029/030); on the wire `0ac5328:tests/hq_homeassistant/ha_will_broker_test.c:575–585` |
+| Product obligation | register **no** will of its own; the behaviour is still verified on-device by TASK-514 |
+| Known limitation | only the will is actually retained on the wire — see §4.4 / risk R7 |
+
+### 5.5 D5 — Initial state after restart: **adopted default (a) fail-off**
+
+| Field | Value |
+| --- | --- |
+| Options | (a) fail-off until the first valid command (matches the `tb_application` fail-off contract), (b) persist and restore the last applied state |
+| Adopted value | **(a) fail-off until the first complete valid command** |
+| Date | 2026-12-11 |
+| Depends on | TASK-504A (implements it), TASK-514 (verifies it on restart) |
+| Rationale | it is the behaviour the product already guarantees everywhere else: `lamp_control_init()` starts inactive (`components/lamp_control/lamp_control.c:350–361`), every failure path latches the barrier (`:520–538`) and `tb_application` refuses to energize before a complete valid state (`components/tb_application/include/tb_application.h:82–90`). Home Assistant has no desired-state push, so (b) would be a new persistence feature with no owner |
+| Consequence | after a power cycle the lamp stays off until Home Assistant sends a command; the `state` member reports `online` while `light.on` is `false`, which is what the platform templates render |
+
+### 5.6 D6 — Certificate provisioning channel: **adopted default serial script**
+
+| Field | Value |
+| --- | --- |
+| Options | serial script, provisioning-portal upload, manufacturing fixture |
+| Adopted value | **serial script under `scripts/manufacturing/`** |
+| Date | 2026-12-11 |
+| Depends on | TASK-508 (creates `scripts/manufacturing/provision_ha_device.py` and the README), TASK-512 (uses it on the device) |
+| Consequence | the device certificate, its key and `/config/mqtt.json` are written over the serial channel onto the device storage; `scripts/manufacturing/` is currently empty, so nothing of the sort exists yet. Key custody rules go to `SECURITY.md` (TASK-508) |
+
+### 5.7 D7 — Profile selection mechanism: **adopted default second defconfig**
+
+| Field | Value |
+| --- | --- |
+| Options | a second defconfig selected by a CMake/cache variable, or replacing the single product profile |
+| Adopted value | **a second defconfig plus an explicit selection variable**; the ThingsBoard profile stays the default until D1 closes |
+| Date | 2026-12-11 |
+| Depends on | TASK-502 (adds `defconfig/kitchen_led_controller_ha.defconfig` and the selection in the root `CMakeLists.txt`), TASK-511 (builds both in CI) |
+| Current state | the root `CMakeLists.txt:9–10` hard-codes `HQ_DEFCONFIG` to `defconfig/kitchen_led_controller.defconfig`; `scripts/ci/check_migration_gates.py:33` repeats that default and `:88–107` pins the ThingsBoard profile's symbol closure, so the HA profile needs its own expected closure there (TASK-511) |
+
+### 5.8 D8 — Fail-off release owner under the HA profile: **adopted: add the bridge**
+
+| Field | Value |
+| --- | --- |
+| Problem | the lamp fail-off barrier is released inside `mqtt_cfg_connect()` (`components/mqtt_cfg/mqtt_cfg.c:1104–1267`, release at `:1206`), which also starts its own `mqtt_app_init()` session (`:1168`). In the HA profile `hq_integration` owns the single session, so `mqtt_cfg_connect()` can never run. Of the four release call sites enumerated in §2.4, the two **session-coupled** ones (this one and `tb_application.c:383`) are replaced/removed, while the two **operator-coupled** indicator paths (`main/app_main.c:260`, `:380`) are retained and are explicitly out of D8's scope |
+| Adopted value | **add a dedicated bridge to `mqtt_cfg`** (TASK-504B): `mqtt_cfg_get_integration_params()` exports the validated endpoint and the three `/cert` paths, and `mqtt_cfg_release_for_external_session()` lifts the barrier only while the exported parameters are current and the transport reports a connected verified session. **Never call `mqtt_cfg_connect()` in the HA profile** |
+| Date | 2026-12-11 |
+| Depends on | TASK-504B (implements both functions), TASK-506A (calls the release exactly when the integration reports READY) |
+| Evidence the bridge is safe | `mqtt_app_set_safety_callbacks()` may be called before `mqtt_app_init()` and while the transport is stopped (`0ac5328:src/connectivity/hq_mqtt/include/mqtt_app.h:145–165`), and the verified snapshot is queryable through `mqtt_config_verified_is_current()` (`components/mqtt_cfg/mqtt_cfg.c:777–780`) |
+| Residual risk | the release is a second, independent path next to the integration's own connect event; risk **R4** records the required test coverage (TASK-510) |
+
+### 5.9 Summary
+
+| ID | Subject | Adopted value (2026-12-11) | Kind | Owner task |
+| --- | --- | --- | --- | --- |
+| D1 | ThingsBoard future | keep both profiles until HIL passes, then decide | adopted default | TASK-502, TASK-517 |
+| D2 | Brightness coverage | platform dimmable `light`, no duplicate entity | platform contract | TASK-504, TASK-504A, TASK-505 |
+| D3 | OTA under HA | (c) defer; manual serial OTA; `osal_ota` confirmation kept | adopted default | TASK-507 |
+| D4 | Availability | platform last will + clean-shutdown `offline` | platform contract | TASK-506A, TASK-514 |
+| D5 | Initial state after restart | fail-off until the first valid command | adopted default | TASK-504A |
+| D6 | Certificate provisioning | serial script under `scripts/manufacturing/` | adopted default | TASK-508 |
+| D7 | Profile selection | second defconfig + explicit selection variable | adopted default | TASK-502, TASK-511 |
+| D8 | Fail-off release | `mqtt_cfg` bridge; never `mqtt_cfg_connect()` in HA | adopted | TASK-504B, TASK-506A |
+
+## 6. Risk register
+
+Severity is the product impact if the risk materialises; the mitigation column
+names the task that has to close it, not a wish.
+
+| ID | Risk | Severity | Why it is real (evidence) | Mitigation / owner |
+| --- | --- | --- | --- | --- |
+| **R1** | **No desired-state synchronization.** Home Assistant has no equivalent of the ThingsBoard shared-attribute sync, so a lamp that was on before the restart does not come back on, and an HA-side state does not survive a device restart | Medium | the gate does not exist in the HA profile (`0ac5328:Kconfig:136–144`) and D5 keeps the fail-off default; the product has no state-persistence path for the lamp state | Accepted by **D5**; `ha_application` publishes the real state, so Home Assistant converges on the next command. If desired-state is ever needed it is a product feature (persist and replay), decided separately. TASK-504A/514 |
+| **R2** | **OTA under the HA profile.** After flashing the HA profile there is no over-the-air update path: `tb_ota_manager` needs a ThingsBoard session and `hq_ota_http` has no caller | High (recovery path) | `0ac5328:docs/adr/0002-ha-product-enablement.md:560–583`; `CONFIG_HQ_OTA_HTTP` is compiled in but unused | **D3** = (c): a documented manual serial `idf.py flash` (TASK-507) with `osal_ota` boot confirmation and rollback still armed (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`). A field fleet would need D3 (a) as a new platform task |
+| **R3** | **Certificate provisioning.** A wrong or stale device certificate lock-out: the device fails the mTLS handshake, stays fail-off and parks SAFE_OFF with no in-band recovery | High | the HA profile has no bootstrap enrollment fallback (inventory #6/#8) and no auth-reject re-provisioning loop | **D6**: the serial provisioning script (TASK-508) writes `/cert/*` and `/config/mqtt.json` deterministically, and the factory reset (TASK-509, `main/app_main.c:419–433`) returns the device to provisioning. Recovery is a physical serial re-provision — documented |
+| **R4** | **Fail-off release path of D8.** A bridge that releases the barrier on the wrong evidence would energize the lamp without a verified session (the exact failure the barrier exists to prevent), or fail to release at all and leave a healthy device dark | High (safety) | the release inside `mqtt_cfg_connect()` is guarded by the applied latch, the verified snapshot and the generation counter (`components/mqtt_cfg/mqtt_cfg.c:1120–1140`, `:1186–1215`); the bridge must reproduce that strength without owning the session. The two retained operator-coupled releases (§2.4 rows 3 and 4) release *without* any session evidence by design — `factory_reset_blink()` even runs immediately before `lamp_control_force_inactive()` — so an implementer must not copy their pattern | TASK-504B implements the three conditions (exported parameters current, `mqtt_app_is_connected()`, verified snapshot current) and returns an error otherwise; TASK-510 asserts release and non-release against a real TLS broker; TASK-514 asserts the lamp never lights without the broker, including during a held factory-reset blink. Any doubt is resolved as "keep the lamp off" |
+| **R5** | **Rollback.** Returning to the ThingsBoard profile requires the previous documents (`/config/identity.json`, `/config/provisioning.json`, `mqtt.json` pointing at port 8883) *and* the previous image; a storage migration that overwrote them breaks the rollback | High | the profiles differ in documents, not only in code: the TB profile authenticates with an access token (`components/device_identity/include/device_identity.h:107`) while the HA profile uses mTLS; `mqtt.json` carries the broker port | D1 keeps the ThingsBoard profile buildable, so a same-tree rollback exists (TASK-515, second branch); TASK-509 backs up both OTA slots and the storage partition outside the repository before migrating and documents the restore; TASK-512 records the backups with sizes/hashes |
+| **R6** | **Unverified-TLS regression.** A careless implementation could reintroduce a plaintext or unverified TLS path (a `mqtt://` endpoint, a second apply, a mutated config) | High (security) | the platform rejects those combinations (`ha_integration.c:306–331`, `mqtt_config.c:662–757`), but the product could still reach them by calling the transport directly | TASK-504B/506 forbid `mqtt_config_apply_verified()`, `mqtt_config_set_*()`, `mqtt_app_init()` and any `skip_verify` knob (§3.3); TASK-510 asserts the product path supplies the validated paths and has no fallback; the `mqtt_cfg` validators (`mqtt_cfg.c:631–643`, `:749–773`) keep rejecting `skip_verify`/non-`/cert` paths |
+| **R7** | **State and discovery documents are not retained on the wire** (§4.4). After a Home Assistant restart the entity may stay `unknown` until the next device publication; availability is unaffected | Medium | `mqtt_app_post_data()` cannot express retain and the backend never sets `opts.retain` (`mqtt_app.c:59–64`, `:1711–1737`, `mqtt_backend_mongoose.c:356–373`) | Not fixable in the product (D8 excludes a second client). TASK-514 records the observed behaviour; a platform task adding a retain parameter to the publish path is the correct fix and must be raised as a separate platform task, not edited into the submodule |
+| **R8** | **Provisioning-portal reachability drift.** The HA profile keeps the Wi-Fi portal, but a device that never reaches the broker cannot be re-provisioned in the field without serial access | Medium | the portal only provisions Wi-Fi credentials (`components/wifi_provisioning_manager`), not broker documents or certificates | Accepted with D6; TASK-516 documents it; TASK-508's script is the recovery path |
+| **R9** | **Documentation drift.** `README.md` already contradicts the gitlink (§1) and TASK-516 must describe two profiles | Low | `check_migration_gates.py` fails its README-pin gate on the untouched tree | TASK-516 fixes the pin line and documents both profiles; TASK-511 keeps the gate in CI |
+
+## 7. HIL acceptance criteria (TASK-512–TASK-515)
+
+These four stages are **MANUAL**. They need the attached board (`/dev/ttyUSB1`),
+a running broker/Home Assistant and the operator-local secrets
+(`/home/dima/projects/hq_workspace/tmp/hq-mqtt-certs-20261209` for the
+certificates, `/home/dima/projects/hq_workspace/ha-token` read into `HQ_HA_TOKEN`
+for the API). An automated run must stop and report them as **not run**; they
+must never be configured as an automatic per-task test command. No secret may be
+printed, copied or committed; backups and logs stay outside the repository.
+
+### 7.1 TASK-512 — backup, flash and boot the HA profile
+
+| # | Acceptance criterion | Evidence to record |
+| --- | --- | --- |
+| 512.1 | The pre-migration parent HEAD, gitlink and submodule revision are recorded, and the device state is described | the three revisions in the task record |
+| 512.2 | Both OTA slots and the storage partition are backed up to an operator-local directory **outside** the repository, with sizes and hashes | backup listing; no dump committed |
+| 512.3 | The device is provisioned per D6/TASK-508 with the test certificates and an `mqtt.json` (`auth_mode: "mtls"`, `hostname: home-assistance.local`, `port: 8884`, `skip_verify` absent/false) | provisioning output showing paths/sizes only, never key material |
+| 512.4 | The HA-profile build flashes and boots on `/dev/ttyUSB1`; the monitor check (1 min, `/tmp/hq_led_lamp_esp.log`) shows no `Backtrace:` | monitor log excerpt |
+| 512.5 | The boot log walks `FILESYSTEM → CONFIGURATION → NETWORK → TLS → ONLINE` against `home-assistance.local:8884`, with no SYNC stage | log excerpt showing the gate transitions |
+| 512.6 | The verified mTLS connect is visible, and the OTA boot confirmation fires **after** ONLINE | `[ha] connected to mqtts://...`, the OSAL confirmation marker, both after ONLINE |
+| 512.7 | The lamp stays off through the whole boot (D5): no output before the first command | operator observation in the record |
+
+Blocking rule: any gate failure blocks TASK-513 and is reported with the log
+excerpt (secrets redacted).
+
+### 7.2 TASK-513 — HA registration and lamp control
+
+| # | Acceptance criterion | Evidence to record |
+| --- | --- | --- |
+| 513.1 | The discovery entities appear for the device with the expected `integration_id`: the dimmable `light`, the `uptime` sensor and the `online` binary sensor — and **no** duplicate product entity (D2) | HA API response (`Authorization: Bearer $HQ_HA_TOKEN`) / entity list |
+| 513.2 | Availability reads `online` while the session is up | HA API state |
+| 513.3 | `set_light` turns the lamp on and off; the physical output follows | topic capture on `hq/v1/<site>/<id>/cmd/set_light` + observation |
+| 513.4 | `set_brightness` drives 0, 1, 50 and 100; brightness 0 switches the lamp off, any other value switches it on and sets the level | topic captures + observation per step |
+| 513.5 | An out-of-range brightness (e.g. 101 / -1) is **rejected**, not clamped: the answer on `.../cmd/set_brightness/res` carries an error and the lamp keeps its state | response payload + observation |
+| 513.6 | Every command is answered on `.../cmd/<name>/res` | captured result payloads |
+| 513.7 | The published state document matches the applied state at every step: `light.on`, `light.brightness`, `pwm_duty`, `connection_state`, `uptime_ms` | captured `hq/v1/<site>/<id>/state` payloads |
+| 513.8 | The device stays crash-free for the monitor window | log without `Backtrace:` |
+
+Deviation rule: any mismatch is fixed in product code (never in the submodule)
+and the full host matrix is rerun.
+
+### 7.3 TASK-514 — restart and connection-loss safety
+
+| # | Acceptance criterion | Evidence to record |
+| --- | --- | --- |
+| 514.1 | Power cycle and `idf.py monitor` reset both boot fail-off per D5, republish the state and availability `online`, and confirm the image only after ONLINE | log + HA state per restart |
+| 514.2 | Stopping the broker (or blocking the port) forces the lamp off immediately (fail-off latched), reconnects succeed with bounded backoff and republish discovery/state/availability | log + HA state |
+| 514.3 | An **unclean** disconnect (kill the broker's session / cut the link without a DISCONNECT) makes the broker publish `offline`, retained, and Home Assistant marks the device unavailable **immediately** (D4) | broker-side retained message + HA availability state |
+| 514.4 | A clean shutdown/deinit publishes `offline` itself and does **not** fire the will | log + broker observation |
+| 514.5 | A TLS failure (wrong CA) keeps the device fail-off and retrying with bounded backoff; there is no plaintext fallback and no crash | log + HA state |
+| 514.6 | The retained-state behaviour of §4.4 is verified and recorded as **observed**, not as the contract claims (R7) | note in the task record: what a fresh subscriber received |
+| 514.7 | No `Backtrace:` in any captured log; the host matrix is green after any fix this stage requires | logs + matrix result |
+| 514.8 | **The retained operator-coupled fail-off releases still work and are not confused with a session release** (§2.4 rows 3 and 4): holding the factory-reset button through a gate/`SAFE_OFF` park produces the confirmation blink of `factory_reset_blink()` (`main/app_main.c:372–387`) and then the reset, and the lamp stays dark again afterwards because `factory_reset_erase()` re-latches with `lamp_control_force_inactive()` (`main/app_main.c:423`) | log + observed blink; the reset is repeated once with the broker unreachable |
+
+### 7.4 TASK-515 — rollback drill to the previous firmware
+
+| # | Acceptance criterion | Evidence to record |
+| --- | --- | --- |
+| 515.1 | The rollback path exercised is named explicitly: (a) restore the TASK-512 backups, or (b) flash the ThingsBoard-profile build from the same tree (D1) | the chosen path with its commands |
+| 515.2 | The restored/first firmware boots and reconnects to ThingsBoard with the original documents (re-provisioning the TB documents first if the storage was migrated) | log showing the ThingsBoard connect + desired-state sync |
+| 515.3 | With path (b): connect, desired-state sync and RPC still work, proving a same-tree rollback | log + RPC result |
+| 515.4 | The device ends in the agreed final state (HA profile re-flashed, or TB profile per the operator's choice) and the state is recorded | operator statement + log |
+| 515.5 | The procedure and its exact commands are added to this document (§8.3) with no secret and no backup dump committed | this document + `git status` showing no dump |
+
+### 7.5 What the automated gates do *not* cover
+
+| Gate | Owner | Status at TASK-500 |
+| --- | --- | --- |
+| Host matrix (12 projects, 18 CTest tests) | TASK-511 / every task | **run, pass** on the untouched tree, 0 failures: `lamp_control` 1, `app_config` 2, `app_state` 1, `device_identity` 1, `lamp_fs` 1, `mqtt_cfg` 2 (incl. the TLS integration suite), `network_manager` 1, `network_manager/concurrency` 1, `tb_application` 3 (incl. the broker suite), `wifi_provisioning_manager` 2, `ota_manager` 2, `factory_reset` 1 |
+| ESP32 build (`idf.py fullclean && idf.py build`, ThingsBoard profile) | TASK-511 / every task | **run, pass** (`exit 0`) on the untouched tree; the only compiler warning is the pre-existing platform one, `captive_dns_server.c:34: 'be16' defined but not used`, which this document does not touch |
+| `python3 server/scripts/test_pki.py` | TASK-508 / TASK-509 | not run by TASK-500 (no PKI tooling changed) |
+| `python3 scripts/ci/check_migration_gates.py` | TASK-511 / TASK-516 | **run, 1 pre-existing failure**: the README pin gate (§1), unrelated to this document |
+| HIL TASK-512–TASK-515 | operator | **not run** — manual stages, see §7.1–7.4 |
+
+### 7.6 What TASK-500 did run on the device (and what it did not)
+
+TASK-500 executed the repository's configured flash + monitor smoke check
+(`idf.py flash -p /dev/ttyUSB1`, then a 1-minute `idf.py monitor` into
+`/tmp/hq_led_lamp_esp.log`, then `! grep -q 'Backtrace:'`). Result: **pass** —
+`MONITOR_CHECK_EXIT=0`, no `Backtrace:` line. That check is a smoke test only.
+
+It is **not** a substitute for TASK-512: the image it flashed is the current
+ThingsBoard profile (TASK-502 has not created the HA profile yet), it uses
+whatever documents the device already carried, and it produces none of the
+evidence §7.1–§7.4 demand (backups, mTLS connect, discovery registration,
+command round-trips, availability, rollback).
+
+Two honest observations from that boot log, both pre-existing and unrelated to
+this document (which changes no code):
+
+* The gate sequence behaves as documented at this revision:
+  `boot -> filesystem -> configuration -> network -> tls -> safe-off`, with the
+  bounded retry re-entering `tls` (5 attempts), and every failure forcing the
+  output off. That is the product behaviour the HA profile must preserve.
+* The device's current storage points the broker document at
+  `mqtts://home-assistance.local:8883` and the TLS handshake fails with
+  `X509 - Certificate verification failed` / `-0x2700`, so the retry budget is
+  spent and the machine parks `safe-off`. The stack verified and then rejected
+  the broker certificate — it did not fall back to plaintext. TASK-512 must
+  re-provision the certificates and the HA broker document (D6/TASK-508) before
+  its own acceptance run; that handshake failure is exactly the **R3** lock-out
+  the provisioning channel exists to resolve.
+
+## 8. Open items this document hands to later tasks
+
+### 8.1 Product tasks
+
+| Item | Task |
+| --- | --- |
+| Gate the `APP_STATE_SYNC` / `APP_EVENT_SYNC_*` aliases in `components/app_state` for the HA profile (§2.1) | TASK-502 / TASK-503A |
+| Add `defconfig/kitchen_led_controller_ha.defconfig` and the D7 selection | TASK-502 |
+| Create `main/session.h` / `session_thingsboard.c` (no behaviour change) | TASK-503 / TASK-503A |
+| Create `components/ha_application` (state document; commands; D5 initial state) | TASK-504 / TASK-504A |
+| Add `mqtt_cfg_get_integration_params()` / `mqtt_cfg_release_for_external_session()` (D8) | TASK-504B |
+| Prove the platform light-discovery conformance, no duplicate entity (D2) | TASK-505 |
+| Add `main/session_homeassistant.c`, the gate order of §4.6 and the READY-triggered release | TASK-506 / TASK-506A |
+| Document the manual OTA of D3 (c) and keep `tb_ota_manager` out of the HA profile | TASK-507 |
+| Add `scripts/manufacturing/provision_ha_device.py` (D6) and the custody rules | TASK-508 |
+| Add the document migration + backup/rollback procedure (R5) | TASK-509 |
+| Add the product-level mTLS broker test incl. the D8 release | TASK-510 |
+| Build both profiles in CI and pin both symbol closures | TASK-511 |
+
+### 8.2 Platform tasks to raise (never edit the submodule)
+
+| Item | Trigger |
+| --- | --- |
+| A retained publish path in `hq_mqtt` (`mqtt_app_post_data*` with retain, or a retain field on `mqtt_cmd_t`), so the state and discovery documents are retained as `contracts/mqtt.asyncapi.yaml` and `docs/CONTRACTS.md` claim (R7, §4.4) | TASK-514 confirms the gap on-device |
+| `hq_ota_http` wiring for an OTA trigger without ThingsBoard | only if D3 moves from (c) to (a) |
+
+### 8.3 Migration and rollback procedure (placeholder for TASK-509/TASK-515)
+
+The exact commands are produced by TASK-509 (migration) and recorded with the
+executed result by TASK-515 (rollback drill). The order is fixed here:
+
+1. record the parent HEAD, the gitlink and the submodule revision;
+2. back up both OTA slots and the storage partition with `esptool.py read_flash`
+   into an operator-local directory **outside** the repository;
+3. provision the HA documents and certificates over the D6 channel
+   (TASK-508);
+4. flash the HA-profile build and run the TASK-512 acceptance record;
+5. rollback (TASK-515) by re-flashing the backed-up image and restoring the
+   storage dump, or by flashing the ThingsBoard-profile build from the same tree
+   (D1), then verifying the ThingsBoard connect and synchronization.
+
+No step prints, copies or commits key material, and no backup dump is stored
+inside the repository.
+
+## 9. Definition of done of TASK-500
+
+| Requirement | Where it is satisfied |
+| --- | --- |
+| Inventory of every ThingsBoard dependency reachable from `main/app_main.c`, mapped to its HA counterpart or an explicit gap | §2.1–§2.4 (15 mapped items, `tb_client`, `tb_application`, `tb_provisioning`, `ota_manager` / `tb_ota_manager`, and the SYNC/TLS/PROVISIONING gates); §2.4 additionally enumerates all four `lamp_control_release_fail_off()` call sites, not only the session-coupled ones |
+| `hq_integration_init()` configures and owns the MQTT session; the product loads/validates the broker document and passes the `/cert` paths through `ca_path` / `client_cert_path` / `client_key_path`; the integration applies verified TLS via `mqtt_config_apply_verified()` and rejects unverified TLS | §3.1–§3.3 |
+| Platform HA wire contract (discovery, retained state, last-will availability, `hq/v1/<site>/<id>/...` command/result topics, the native dimmable light with `light.on` / `light.brightness`), `smart_home_ha` as reference | §4.1–§4.6 (plus the §4.4 finding) |
+| Decisions D1, D3, D5, D6, D7, D8 recorded exactly as adopted (option, "adopted default", date); D2/D4 as the existing platform contracts; the owner may override an adopted default before its dependent task starts | §5.1–§5.9 |
+| Risk register (no desired-state sync, OTA, certificate provisioning, rollback, the D8 release path) and the HIL acceptance criteria for TASK-512–TASK-515 | §6 (R1–R9) and §7.1–§7.5 |
+| No product file other than this document changes; the submodule is unchanged | TASK-500 edits only `docs/HA_MIGRATION_PLAN.md`; `git status` in `platform/hq_platform` stays clean |
