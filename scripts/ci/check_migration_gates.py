@@ -14,7 +14,13 @@ source-level ones a build cannot see:
 6. the product profile the root project builds still requests the whole
    component closure that exists in the pinned platform,
 7. the CI workflow builds the configured profile and installs the tooling both
-   jobs need.
+   jobs need,
+8. the Home Assistant profile keeps the OTA download/apply path out (D3 = (c)
+   defer) while keeping the rollback symbol and the integration-neutral boot
+   confirmation,
+9. `CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH` stays large enough for the platform
+   MQTT command frame, which its software-timer callbacks build on the FreeRTOS
+   timer task (the TASK-507 on-target finding).
 
 Usage:
     python3 scripts/ci/check_migration_gates.py [--repo-root DIR]
@@ -31,6 +37,36 @@ import sys
 from pathlib import Path
 
 DEFAULT_PROFILE = "defconfig/kitchen_led_controller.defconfig"
+
+# The Home Assistant profile of TASK-502.  D3 (OTA under the HA profile) is
+# adopted as "(c) defer" (docs/HA_MIGRATION_PLAN.md §5.3), so this profile must
+# keep the platform HTTP OTA transport out, keep the ThingsBoard integration
+# (and with it `tb_ota_manager`) out, and still carry the bootloader rollback
+# symbol that the OSAL-owned confirmation relies on.
+HA_PROFILE = "defconfig/kitchen_led_controller_ha.defconfig"
+
+# Symbols the HA profile must keep disabled; each one would bring an OTA
+# download/apply path back into an image that has no update trigger.
+HA_PROFILE_FORBIDDEN_SYMBOLS = (
+    "CONFIG_HQ_OTA_HTTP=y",
+    "CONFIG_HQ_THINGSBOARD=y",
+    "CONFIG_HQ_INTEGRATION_THINGSBOARD=y",
+)
+
+# The OSAL boot confirmation (TASK-414, L5) is integration neutral and must
+# stay compiled in the HA image: `components/ota_manager/CMakeLists.txt` gates
+# only the ThingsBoard download/apply half on the profile.
+OTA_MANAGER_CMAKE = "components/ota_manager/CMakeLists.txt"
+OTA_CONFIRM_SOURCE = "components/ota_manager/ota_boot_confirm.c"
+
+# On-target finding of TASK-507 (docs/HA_MIGRATION_PLAN.md §4.6b): the platform
+# MQTT client queues its commands from FreeRTOS software-timer callbacks and
+# builds a ~1.8 KiB `mqtt_cmd_t` on that stack, which the ESP-IDF default
+# (2048 B) cannot hold — the HA image used to abort with "A stack overflow in
+# task Tmr Svc".  The product raises the timer task stack; this gate keeps the
+# setting (and a floor above the command frame) from silently disappearing.
+TIMER_TASK_STACK_SYMBOL = "CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH"
+TIMER_TASK_STACK_MIN = 4096
 
 DEFAULTS_FILES = (
     "sdkconfig.defaults",
@@ -261,6 +297,45 @@ class Gates:
         self.check("server/scripts/test_pki.py" in workflow,
                    "the host job runs the PKI tests")
 
+    # -- gate 8 -----------------------------------------------------------
+    def gate_ha_profile_ota(self) -> None:
+        """The HA profile keeps D3 (c): no OTA trigger, L5 confirmation kept."""
+        profile = self.read(HA_PROFILE)
+
+        present = [symbol for symbol in HA_PROFILE_FORBIDDEN_SYMBOLS
+                   if symbol in profile]
+        self.check(not present,
+                   "the HA profile keeps the OTA download/apply path out",
+                   "\n".join(f"unexpected: {symbol}" for symbol in present))
+        self.check("CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y" in profile,
+                   "the HA profile keeps the bootloader rollback symbol")
+
+        cmake = self.read(OTA_MANAGER_CMAKE)
+        self.check(OTA_CONFIRM_SOURCE.rsplit("/", 1)[1]
+                   in self.read(OTA_CONFIRM_SOURCE) and
+                   "ota_boot_confirm.c" in cmake,
+                   "the HA image keeps the integration-neutral boot "
+                   "confirmation source", cmake)
+        # `tb_ota_manager` must stay a ThingsBoard-only requirement: the
+        # component may only ask for `hq_thingsboard` (which carries it) inside
+        # the profile gate.
+        tb_gate = cmake.split("CONFIG_HQ_INTEGRATION_THINGSBOARD", 1)
+        self.check(len(tb_gate) == 2 and "hq_thingsboard" in tb_gate[1],
+                   "ota_manager requests hq_thingsboard only under the "
+                   "ThingsBoard profile gate", cmake)
+
+    # -- gate 9 -----------------------------------------------------------
+    def gate_timer_task_stack(self) -> None:
+        """The FreeRTOS timer task stack must hold the MQTT command frame."""
+        text = self.read("sdkconfig.defaults")
+        match = re.search(rf"^{TIMER_TASK_STACK_SYMBOL}=(\d+)$", text, re.M)
+        value = int(match.group(1)) if match else 0
+        self.check(value >= TIMER_TASK_STACK_MIN,
+                   f"{TIMER_TASK_STACK_SYMBOL} >= {TIMER_TASK_STACK_MIN} in "
+                   "sdkconfig.defaults (the MQTT command queue is built on the "
+                   "timer task; TASK-507)",
+                   f"found: {value or 'unset'}")
+
     def run(self) -> int:
         self.gate_readme_pin()
         self.gate_retired_symbols()
@@ -269,6 +344,8 @@ class Gates:
         self.gate_host_projects()
         self.gate_profile()
         self.gate_ci_workflow()
+        self.gate_ha_profile_ota()
+        self.gate_timer_task_stack()
         print(f"== {self.failures} failure(s)")
         return 1 if self.failures else 0
 

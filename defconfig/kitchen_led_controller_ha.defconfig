@@ -50,6 +50,14 @@
 # through the CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE symbol recorded below).
 # Re-enabling it is a decision change, not a profile tweak.
 #
+# Executed as adopted by TASK-507 (`docs/HA_MIGRATION_PLAN.md` §4.6b): this
+# profile links no `tb_ota_manager` (its download/apply half is compiled only
+# for CONFIG_HQ_INTEGRATION_THINGSBOARD, and `hq_ota_http` is out of the
+# closure), every firmware change is the documented manual serial flash
+# (`README.md`), and `osal_ota` stays the single confirmation owner in this
+# image exactly as in the ThingsBoard one.  `scripts/ci/check_migration_gates.py`
+# (gate 8) keeps the three symbols above/below from drifting back.
+#
 # Product policy symbols (KLC_*) are ESP-IDF Kconfig symbols declared in
 # main/Kconfig.projbuild and applied through sdkconfig.defaults*, which are
 # profile independent: the HA profile therefore keeps the same board, PWM,

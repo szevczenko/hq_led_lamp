@@ -562,6 +562,118 @@ its binary carries the two HA log format strings and **no** SYNC log string.
 The flash + monitor walk of the boot sequence is the MANUAL HIL stage
 (TASK-512); it was **not run** here (no board attached).
 
+### 4.6b The OTA path of the HA profile (TASK-507, D3 = (c))
+
+D3 is adopted as **(c) defer** (`§5.3`), so the HA profile has **no on-device
+update trigger**: there is no OTA download/apply lifecycle in this image and
+every firmware change is a manual serial flash. That is a deliberate scope
+decision with a named risk (R2), not an oversight — this section is its
+product-side record.
+
+**What the HA image contains, and what it does not.** Two different things are
+called "OTA" in this tree and only the second one is platform-neutral:
+
+| Part | Owner | HA profile | Evidence |
+| --- | --- | --- | --- |
+| Download/apply lifecycle (check for an update, stream it into the inactive slot, restart) | `tb_ota_manager` (platform) behind `components/ota_manager/ota_manager.c` | **absent** — the component's ThingsBoard half is only compiled when `CONFIG_HQ_INTEGRATION_THINGSBOARD` is set, and `tb_ota_manager` is a `hq_thingsboard` component that the HA defconfig disables | `components/ota_manager/CMakeLists.txt`, `defconfig/kitchen_led_controller_ha.defconfig`; verified in the build closure below |
+| Boot confirmation + rollback (L5) | `osal_ota` through `components/ota_manager/ota_boot_confirm.c` | **present, unchanged** — it is integration-neutral and compiled in every profile | `components/ota_manager/CMakeLists.txt`, `main/app_main.c` |
+
+`CONFIG_HQ_OTA_HTTP` (the platform HTTP transport that would make option (a)
+possible) stays **off** in `defconfig/kitchen_led_controller_ha.defconfig`, so
+`hq_ota_http` is not part of the closure. Enabling it without wiring a
+download/apply lifecycle would add an unused transport, which is exactly the
+state D3 defers; moving to (a) is a **new platform task** (`§8.2`), not a
+profile tweak.
+
+**Build-closure evidence (HA profile, generated artefacts, not just source).**
+
+| Check | Generated evidence |
+| --- | --- |
+| No `tb_ota_manager` in the image | `build/project_description.json` → `build_components` lists `ota_manager` and **not** `tb_ota_manager` (nor `tb_application`, `tb_provisioning`, `hq_thingsboard`) |
+| The HTTP OTA transport stays out | `build/config/hq_config.cmake` → `set(CONFIG_HQ_OTA_HTTP "OFF")` |
+| Rollback stays armed | `build/config/sdkconfig.h` → `#define CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE 1`, sourced from `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` in `sdkconfig.defaults` |
+| The confirmation owner is unchanged | `main/app_main.c` calls `init_ota_boot_confirm()` once at boot and `ota_boot_confirm_poll()` only in the `APP_STATE_ONLINE` arm; `components/ota_manager/ota_boot_confirm.c` is the only caller of `osal_ota_confirm_running_image()` (gate 4 of `scripts/ci/check_migration_gates.py`) — identical to TASK-414 |
+
+**Manual OTA procedure (the D3 (c) path).** The full operator procedure,
+including the backup/restore steps, is `README.md` §"Firmware updates under the
+Home Assistant profile". The invariant it relies on is:
+
+1. `idf.py flash` writes the application to the **first** application slot
+   (`build/app-flash_args` → `0x20000`, i.e. `ota_0`) and also writes
+   `ota_data_initial.bin`, so the bootloader re-selects `ota_0` and marks it
+   `VALID` (`Set actual ota_seq=1 in otadata[0]`, then
+   `state=VALID` on the next boot). The freshly written slot is therefore
+   *not* in `PENDING_VERIFY` and the bootloader will not roll it back.
+2. Only a slot activated by a set-boot-partition write (what
+   `osal_ota_finish(apply)` and `tests/ota/hil_boot_confirm.py stage` do) boots
+   `PENDING_VERIFY`. In the HA profile that state can therefore only come from
+   the HIL helper — there is no product code that reaches it.
+3. In **both** cases the running image is confirmed **only** from the ONLINE
+   state: `init_ota_boot_confirm()` merely reads the slot state, and
+   `ota_boot_confirm_poll()` (ONLINE arm) is the single confirmation path. An
+   HA image whose broker document or certificate is stale never reaches ONLINE
+   (the TLS gate fails), so it stays unconfirmed — and if it was booted in
+   `PENDING_VERIFY` the bootloader reverts to the previous slot on the next
+   reset.
+
+**On-device evidence recorded by TASK-507** (`/dev/ttyUSB1`, ESP32-WROOM-32D,
+`c0:49:ef:e8:24:b8`; broker `home-assistance.local:8883` rejects the device's
+current stale certificate with `CONNACK ack=5`, which is exactly the R3
+lock-out and makes this profile *unable* to reach ONLINE):
+
+| Step | Command | Observed |
+| --- | --- | --- |
+| Manual serial flash of the HA image, then the configured monitor check | `idf.py -DHQ_PROFILE=homeassistant fullclean && ... build`, `idf.py flash -p /dev/ttyUSB1`, 1 min `idf.py monitor` | boot reaches `tls --tls-failed(mqtt)--> safe-off` then `safe-off --retry-due(timer)--> tls`; **no** `Backtrace:` (`MONITOR_CHECK_EXIT=0`) |
+| A new image (version `0.1.2`) activated as the next boot slot, i.e. the one path that produces `PENDING_VERIFY` | `python3 tests/ota/hil_boot_confirm.py stage --slot ota_1 --image /tmp/klc_ha_0.1.2.bin` | `[osal_ota] Running OTA image pending verification` + `[ota_boot] Running OTA image pending confirmation; confirming only after online`; **no** ONLINE, **no** confirmation |
+| Next reset | `idf.py -p /dev/ttyUSB1 monitor` | `Firmware: ... version=0.1.1 partition=ota_0` + `[ota_boot] Running OTA image already confirmed` — the bootloader rolled back to the previous slot |
+| Shipped checker over both captures | `python3 tests/ota/hil_boot_confirm.py check --expect rollback --log ... --log ... --version 0.1.2 --previous 0.1.1` | `== 0 failure(s)` (pending verify, never ONLINE, never confirmed, rolled back, no backtrace) |
+
+That is the D3 (c) invariant proven end to end on the target: the HA profile
+confirms **only** after ONLINE, and an image that cannot get online is rolled
+back rather than left running unconfirmed.
+
+**Risks of the chosen option** (`§6` R2 is the summary; the details matter):
+
+* **No field recovery path.** A device in the field that misbehaves cannot be
+  updated or fixed without physical serial access. Mitigation: the manual
+  procedure in `README.md`, and the factory reset (TASK-509) as the in-band
+  recovery that does exist.
+* **The update is an in-place write to one fixed slot.** `idf.py flash` always
+  writes `ota_0`; if the write is interrupted the device is left with a corrupt
+  `ota_0` (and possibly a zeroed `otadata`). It is recoverable only by
+  re-flashing over serial — there is no A/B safety here, unlike the (a) path.
+  Mitigation: back up both slots before flashing (TASK-512/TASK-509).
+* **`ota_data_initial.bin` resets `otadata`.** A full `idf.py flash` also
+  writes the initial OTA-data image, which re-points the boot selection at
+  `ota_0` and makes the image there `VALID`; a previously confirmed `ota_1`
+  image is thereby de-selected. That is why the procedure is "flash, then
+  verify the version line", never "flash and assume".
+* **The HIL staging helper is not an update mechanism.** It writes a slot and
+  `otadata` directly over esptool without any signature or version check, so it
+  must never be used as a production update path; it exists to exercise L5.
+* **Divergence from the ThingsBoard profile.** The TB image ships a working
+  OTA lifecycle, the HA image does not. An operator moving a device between
+  profiles must know that the HA image has no `ota_manager` (`§6` R5 covers the
+  document side of the same move).
+
+**A defect this task found and fixed while validating the above.** The first
+HA-profile boot after flashing crashed with `***ERROR*** A stack overflow in
+task Tmr Svc` and rebooted, which made the configured monitor check fail
+(`Backtrace:` present). Cause: the platform MQTT client queues its commands
+from its FreeRTOS software-timer callbacks, and `mqtt_queue_cmd()`
+(`0ac5328:src/connectivity/hq_mqtt/mqtt_app.c:719`) builds an `mqtt_cmd_t` as a
+stack local — a 256 B topic plus a `CONFIG_MQTT_APP_MESSAGE_MAX_LEN` (1536 B)
+payload, ~1.8 KiB — on a timer task whose ESP-IDF default stack is 2048 B. The
+ThingsBoard profile never faults because its failing TLS gate destroys the
+session (and with it the timers) before the next reconnect timer fires, while
+in the HA profile the integration owns the reconnect timer and keeps it armed
+across failures. The product fix is `CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=4096`
+in `sdkconfig.defaults` (~2 KiB headroom over the command frame), which took
+the boot from a boot-loop to a clean `safe-off` park with the bounded retry
+and no `Backtrace:`. The proper fix belongs to the platform (queue from the
+transport thread, or shrink `mqtt_cmd_t`) and is recorded as a platform task in
+`§8.2`; the submodule is unchanged.
+
 ## 5. Decisions
 
 Decision date for every adopted default below: **2026-12-11** (the date this
@@ -607,6 +719,7 @@ such.
 | Invariant in every case | `osal_ota` boot confirmation (L5) is retained: `osal_ota_init()` at boot, confirmation only from the ONLINE state (`components/ota_manager/include/ota_boot_confirm.h:5–27`, `main/app_main.c:1321`, `:1450`), and `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` in all three `sdkconfig.defaults*` (`sdkconfig.defaults:23`, `.esp32s3:24`, `.esp32c6:24`) |
 | Depends on | TASK-507 (documents the manual procedure), TASK-515 (rollback drill) |
 | Consequence | the HA profile must not link `tb_ota_manager` (TASK-507); if (a) is selected later it is a **new platform task**, not a silent scope extension (`0ac5328:docs/adr/0002-ha-product-enablement.md:572–583`) |
+| Implemented (TASK-507) | (c) is executed as adopted: the HA image contains no `tb_ota_manager`, `CONFIG_HQ_OTA_HTTP` stays off, the manual serial procedure is documented in §4.6b and `README.md`, and rollback + confirmation-only-after-ONLINE were verified on the target (§4.6b, "On-device evidence"). TASK-507 also found and fixed a `Tmr Svc` stack overflow that made the HA image boot-loop; see §4.6b and the platform task in §8.2 |
 
 ### 5.4 D4 — Availability contract: **the platform contract, not a choice**
 
@@ -680,7 +793,7 @@ names the task that has to close it, not a wish.
 | ID | Risk | Severity | Why it is real (evidence) | Mitigation / owner |
 | --- | --- | --- | --- | --- |
 | **R1** | **No desired-state synchronization.** Home Assistant has no equivalent of the ThingsBoard shared-attribute sync, so a lamp that was on before the restart does not come back on, and an HA-side state does not survive a device restart | Medium | the gate does not exist in the HA profile (`0ac5328:Kconfig:136–144`) and D5 keeps the fail-off default; the product has no state-persistence path for the lamp state | Accepted by **D5**; `ha_application` publishes the real state, so Home Assistant converges on the next command. If desired-state is ever needed it is a product feature (persist and replay), decided separately. TASK-504A/514 |
-| **R2** | **OTA under the HA profile.** After flashing the HA profile there is no over-the-air update path: `tb_ota_manager` needs a ThingsBoard session and `hq_ota_http` has no caller | High (recovery path) | `0ac5328:docs/adr/0002-ha-product-enablement.md:560–583`; `CONFIG_HQ_OTA_HTTP` is compiled in but unused | **D3** = (c): a documented manual serial `idf.py flash` (TASK-507) with `osal_ota` boot confirmation and rollback still armed (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`). A field fleet would need D3 (a) as a new platform task |
+| **R2** | **OTA under the HA profile.** After flashing the HA profile there is no over-the-air update path: `tb_ota_manager` needs a ThingsBoard session and `hq_ota_http` has no caller | High (recovery path) | `0ac5328:docs/adr/0002-ha-product-enablement.md:560–583`; `CONFIG_HQ_OTA_HTTP` is compiled in but unused | **D3** = (c): a documented manual serial `idf.py flash` (TASK-507, procedure in §4.6b and `README.md`) with `osal_ota` boot confirmation and rollback still armed (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`). The residual risks of that path — no field recovery, in-place single-slot writes, `ota_data_initial.bin` re-selecting `ota_0` — are enumerated in §4.6b. A field fleet would need D3 (a) as a new platform task |
 | **R3** | **Certificate provisioning.** A wrong or stale device certificate lock-out: the device fails the mTLS handshake, stays fail-off and parks SAFE_OFF with no in-band recovery | High | the HA profile has no bootstrap enrollment fallback (inventory #6/#8) and no auth-reject re-provisioning loop | **D6**: the serial provisioning script (TASK-508) writes `/cert/*` and `/config/mqtt.json` deterministically, and the factory reset (TASK-509, `main/app_main.c:419–433`) returns the device to provisioning. Recovery is a physical serial re-provision — documented |
 | **R4** | **Fail-off release path of D8.** A bridge that releases the barrier on the wrong evidence would energize the lamp without a verified session (the exact failure the barrier exists to prevent), or fail to release at all and leave a healthy device dark | High (safety) | the release inside `mqtt_cfg_connect()` is guarded by the applied latch, the verified snapshot and the generation counter (`components/mqtt_cfg/mqtt_cfg.c:1120–1140`, `:1186–1215`); the bridge must reproduce that strength without owning the session. The two retained operator-coupled releases (§2.4 rows 3 and 4) release *without* any session evidence by design — `factory_reset_blink()` even runs immediately before `lamp_control_force_inactive()` — so an implementer must not copy their pattern | TASK-504B implements the three conditions (exported parameters current, `mqtt_app_is_connected()`, verified snapshot current) and returns an error otherwise; TASK-510 asserts release and non-release against a real TLS broker; TASK-514 asserts the lamp never lights without the broker, including during a held factory-reset blink. Any doubt is resolved as "keep the lamp off" |
 | **R5** | **Rollback.** Returning to the ThingsBoard profile requires the previous documents (`/config/identity.json`, `/config/provisioning.json`, `mqtt.json` pointing at port 8883) *and* the previous image; a storage migration that overwrote them breaks the rollback | High | the profiles differ in documents, not only in code: the TB profile authenticates with an access token (`components/device_identity/include/device_identity.h:107`) while the HA profile uses mTLS; `mqtt.json` carries the broker port | D1 keeps the ThingsBoard profile buildable, so a same-tree rollback exists (TASK-515, second branch); TASK-509 backs up both OTA slots and the storage partition outside the repository before migrating and documents the restore; TASK-512 records the backups with sizes/hashes |
@@ -805,7 +918,7 @@ this document (which changes no code):
 | Add `mqtt_cfg_get_integration_params()` / `mqtt_cfg_release_for_external_session()` (D8) — **done**, see §3.3a | TASK-504B |
 | Prove the platform light-discovery conformance, no duplicate entity (D2) | TASK-505 |
 | Add `main/session_homeassistant.c`, the gate order of §4.6 and the READY-triggered release — **done**, see §4.6a | TASK-506 / TASK-506A |
-| Document the manual OTA of D3 (c) and keep `tb_ota_manager` out of the HA profile | TASK-507 |
+| Document the manual OTA of D3 (c) and keep `tb_ota_manager` out of the HA profile — **done**, see §4.6b | TASK-507 |
 | Add `scripts/manufacturing/provision_ha_device.py` (D6) and the custody rules | TASK-508 |
 | Add the document migration + backup/rollback procedure (R5) | TASK-509 |
 | Add the product-level mTLS broker test incl. the D8 release | TASK-510 |
@@ -817,6 +930,7 @@ this document (which changes no code):
 | --- | --- |
 | A retained publish path in `hq_mqtt` (`mqtt_app_post_data*` with retain, or a retain field on `mqtt_cmd_t`), so the state and discovery documents are retained as `contracts/mqtt.asyncapi.yaml` and `docs/CONTRACTS.md` claim (R7, §4.4) | TASK-514 confirms the gap on-device |
 | `hq_ota_http` wiring for an OTA trigger without ThingsBoard | only if D3 moves from (c) to (a) |
+| **The MQTT command queue must not be built on the FreeRTOS timer task.** `mqtt_queue_cmd()` (`0ac5328:src/connectivity/hq_mqtt/mqtt_app.c:719–724`) declares a ~1.8 KiB `mqtt_cmd_t` (256 B topic + 1536 B payload) as a stack local and is called from every software-timer callback, so it needs the timer task's stack. TASK-507 had to raise `CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH` to 4096 in the product `sdkconfig.defaults` to stop the HA image boot-looping with `A stack overflow in task Tmr Svc` (§4.6b). The platform fix is either a static/queued command buffer (no large frame in the callback) or a smaller `CONFIG_MQTT_APP_MESSAGE_MAX_LEN`, so no consumer has to size a FreeRTOS kernel task to a platform data structure | reproduced on the target by TASK-507 — raise as its own platform task |
 
 ### 8.3 Migration and rollback procedure (placeholder for TASK-509/TASK-515)
 

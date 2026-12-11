@@ -45,6 +45,25 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 # handshake.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=32768
 
+# FreeRTOS software-timer task stack (on-target finding, TASK-507): the
+# platform MQTT client queues its commands from its software-timer callbacks
+# (`mqtt_queue_cmd()` in platform/hq_platform/src/connectivity/hq_mqtt/
+# mqtt_app.c builds an `mqtt_cmd_t` — a ~1.8 KiB stack local: a 256 B topic and
+# a CONFIG_MQTT_APP_MESSAGE_MAX_LEN (1536 B) payload).  Those callbacks run on
+# the FreeRTOS timer task, whose ESP-IDF default (CONFIG_FREERTOS_TIMER_TASK_
+# STACK_DEPTH=2048 B) cannot hold that frame: the Home Assistant profile
+# overflowed it ("***ERROR*** A stack overflow in task Tmr Svc") right after
+# the first rejected broker connection, because there the integration owns the
+# reconnect timer and no session teardown happens between attempts (in the
+# ThingsBoard profile the failing gate destroys the session and its timers
+# first, which is why the same platform code did not fault there).  The
+# overflow aborts and reboots the device, so a device whose broker document or
+# certificate is stale would boot-loop instead of parking SAFE_OFF.  4096 B
+# leaves ~2 KiB of headroom over the command frame for the callback chain.
+# A smaller `mqtt_cmd_t` (or queueing from the transport thread) is the proper
+# platform-side fix and is recorded as a platform task, not edited here.
+CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=4096
+
 # Wi-Fi HTTP provisioning (TASK-126): the product-owned provisioning adapter
 # (components/wifi_provisioning_manager) builds the platform provisioning
 # portal (HTTP portal + captive DNS on the shared Mongoose process) into the

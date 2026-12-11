@@ -67,3 +67,23 @@ add_test(NAME ota_manager_tests COMMAND ota_manager_tests)
 set_tests_properties(ota_manager_tests PROPERTIES LABELS "unit;ota_manager")
 add_test(NAME ota_boot_confirm_tests COMMAND ota_boot_confirm_tests)
 set_tests_properties(ota_boot_confirm_tests PROPERTIES LABELS "unit;ota_manager")
+
+# Profile split of the OTA path (TASK-507, D3 = (c) defer): the assertions read
+# the tracked build files, so the subject is the build metadata that decides
+# which profile gets which OTA half — no platform source and no double is
+# involved.  KLC_REPO_ROOT is handed to the test so it never guesses the
+# checkout layout.
+add_executable(ota_profile_split_tests
+    ${CMAKE_CURRENT_LIST_DIR}/ota_profile_split_test.c
+    ${UNITY_DIR}/unity.c
+)
+
+target_include_directories(ota_profile_split_tests PRIVATE ${UNITY_DIR})
+target_compile_options(ota_profile_split_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
+set_source_files_properties(${UNITY_DIR}/unity.c PROPERTIES COMPILE_OPTIONS "-w")
+target_compile_definitions(ota_profile_split_tests PRIVATE
+    KLC_REPO_ROOT="${CMAKE_CURRENT_LIST_DIR}/../..")
+
+add_test(NAME ota_profile_split_tests COMMAND ota_profile_split_tests)
+set_tests_properties(ota_profile_split_tests PROPERTIES
+    LABELS "unit;ota_manager")

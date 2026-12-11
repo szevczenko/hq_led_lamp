@@ -172,6 +172,8 @@ ctest --test-dir /tmp/klc_ota_manager --output-on-failure
 
 Checks OTA lifecycle supervision, progress handling, indicator ownership, failure recovery, restart scheduling and updater initialization retries (`ota_manager_tests`), plus the OSAL-owned boot confirmation (`ota_boot_confirm_tests`, TASK-414): `osal_ota_init()` runs exactly once at boot and never confirms, the running image is confirmed only while the application is `ONLINE`, and a failed confirmation is retried on a bounded schedule. The ThingsBoard supervisor never confirms the image itself.
 
+`ota_profile_split_tests` (TASK-507) asserts the *profile split* of the OTA path against the tracked build files: the Home Assistant defconfig keeps `CONFIG_HQ_OTA_HTTP` off and the ThingsBoard integration out, both defconfigs keep `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`, `components/ota_manager/CMakeLists.txt` compiles `ota_boot_confirm.c` in both profiles while it asks for `hq_thingsboard` (which carries `tb_ota_manager`) only in the ThingsBoard branch, `ota_boot_confirm.c` stays free of any ThingsBoard symbol, and `main/CMakeLists.txt` keeps `ota_manager`. This is the D3 = (c) decision made checkable — moving the ThingsBoard OTA supervisor into the HA image, or dropping the boot confirmation from it, fails here.
+
 ### Network manager
 
 ```bash
@@ -461,6 +463,54 @@ python3 tests/ota/hil_boot_confirm.py check --expect rollback \
 `--log` may be repeated: the consecutive boots of one run are validated in
 the given order.  Both outcomes must be recorded before the stage is
 considered complete.
+
+### 8.1a The same L5 evidence under the Home Assistant profile (TASK-507)
+
+The HA profile has no OTA download/apply path (D3 = (c) defer,
+`docs/HA_MIGRATION_PLAN.md` §4.6b), so the only thing that can put a slot in
+`PENDING_VERIFY` there is this helper — which makes it the right tool to prove
+that the confirmation ownership did not move with the integration change.
+Recorded on `/dev/ttyUSB1` (ESP32-WROOM-32D, `c0:49:ef:e8:24:b8`) while the
+device's stored certificate was stale, i.e. the profile could never reach
+`ONLINE`:
+
+```bash
+# build the HA profile at a new version, stage it, then boot it once
+idf.py -DHQ_PROFILE=homeassistant fullclean
+idf.py -DHQ_PROFILE=homeassistant -DPROJECT_VER=0.1.2 build
+python3 tests/ota/hil_boot_confirm.py stage --slot ota_1 \
+  --image build/kitchen_led_controller.bin
+timeout 1m idf.py monitor -p /dev/ttyUSB1 > /tmp/klc_hil_confirm.log
+timeout 1m idf.py monitor -p /dev/ttyUSB1 > /tmp/klc_hil_rollback_boot2.log
+python3 tests/ota/hil_boot_confirm.py check --expect rollback \
+  --log /tmp/klc_hil_confirm.log --log /tmp/klc_hil_rollback_boot2.log \
+  --version 0.1.2 --previous 0.1.1
+```
+
+Observed: the staged image reported `[osal_ota] Running OTA image pending
+verification` and `[ota_boot] Running OTA image pending confirmation;
+confirming only after online`, never reached `--> online`, and was never
+confirmed; after the reset the bootloader selected the previous slot again
+(`Firmware: ... version=0.1.1 partition=ota_0`).  The checker reports
+`== 0 failure(s)`.  The `check --expect confirm` half needs a device that can
+actually reach `ONLINE` (broker credentials per TASK-508); it is exercised by
+TASK-512/TASK-515.
+
+A **manual serial flash** (`idf.py flash`) is *not* a `PENDING_VERIFY` boot: it
+writes the active slot and `ota_data_initial.bin`, so the image boots `VALID`
+and confirmation is not owed.  The confirmation invariant is still the same one
+above and it is what gates `ONLINE` in both cases; see `README.md`
+§"Firmware updates under the Home Assistant profile" for the operator
+procedure and `docs/HA_MIGRATION_PLAN.md` §4.6b for the risks of the option.
+
+> On-target finding from this run (fixed in `sdkconfig.defaults`, do not
+> regress it): the first HA-profile boot used to abort with
+> `***ERROR*** A stack overflow in task Tmr Svc` and reboot, because the
+> platform MQTT client builds a ~1.8 KiB command on a FreeRTOS
+> software-timer callback stack that ESP-IDF defaults to 2048 B.  The product
+> sets `CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=4096`; without it the
+> flash/monitor gate fails with a `Backtrace:`.  The platform-side fix is
+> recorded in `docs/HA_MIGRATION_PLAN.md` §8.2.
 
 ## 9. Full Regression Command
 

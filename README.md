@@ -154,8 +154,9 @@ components/          12 product components: app_config, app_state,
                      mqtt_cfg, network_manager, ota_manager, tb_application,
                      tb_provisioning, wifi_provisioning_manager
 main/                ESP-IDF application entry point and product Kconfig
-defconfig/           kitchen_led_controller.defconfig — the platform component
-                     closure the root project builds
+defconfig/           kitchen_led_controller.defconfig and
+                     kitchen_led_controller_ha.defconfig — the two product
+                     profiles the root project selects with HQ_PROFILE
 cmake/               klc_validate.cmake — product board and pin validation
 platform/hq_platform Git submodule — OSAL, HAL, Wi-Fi, MQTT, ThingsBoard
 scripts/ci/          CI-side repository gates (source-level migration checks)
@@ -174,6 +175,96 @@ CMakeLists.txt       Root project
 partitions.csv       OTA-capable partition table
 sdkconfig.defaults   WROOM-32D build defaults
 ```
+
+## Firmware updates under the Home Assistant profile
+
+The tree ships **two product profiles** (`HQ_PROFILE`, D7 —
+`defconfig/kitchen_led_controller.defconfig` and
+`defconfig/kitchen_led_controller_ha.defconfig`), and they differ in how a
+device is updated. This is the D3 decision, adopted as **(c) defer**
+(`docs/HA_MIGRATION_PLAN.md` §4.6b and §5.3):
+
+| | ThingsBoard profile (default) | Home Assistant profile |
+|---|---|---|
+| Download/apply lifecycle | **yes** — `ota_manager` + platform `tb_ota_manager` over the ThingsBoard session (`tests/ota/on_target_ota_check.py`, `TESTING.md` §8) | **no** — the image contains no `tb_ota_manager` and `CONFIG_HQ_OTA_HTTP` is off, so there is no on-device update trigger |
+| How firmware changes | assigned in ThingsBoard and applied by the device | **manual serial flash only** (procedure below) |
+| Boot confirmation / rollback | `osal_ota` (L5, TASK-414) | **identical, unchanged** — `osal_ota` is the single confirmation owner in both profiles |
+
+Both images are built from the same tree; only the profile selection differs:
+
+```bash
+source ~/esp-idf/export.sh
+
+# ThingsBoard profile (the default)
+idf.py fullclean && idf.py build
+
+# Home Assistant profile
+idf.py -DHQ_PROFILE=homeassistant fullclean
+idf.py -DHQ_PROFILE=homeassistant build
+```
+
+`idf.py fullclean` plus removing the generated `sdkconfig` is what switches
+profiles cleanly; `sdkconfig` is never committed (`.gitignore` covers it).
+
+### Manual OTA (serial) procedure for the HA profile
+
+Nothing here is a substitute for `docs/HA_MIGRATION_PLAN.md` §4.6b, which
+records *why* the option was chosen and the on-device evidence for it; this is
+the operator's short form. Run it only with physical access to the device.
+
+1. **Record the baseline.** Note the parent commit, the submodule gitlink and
+   the version currently running (the boot log prints
+   `Firmware: title=kitchen_led_controller version=<v> partition=<slot>`).
+2. **Back up both OTA slots and the storage partition** to a directory
+   **outside** the repository, with `esptool.py read_flash` (offsets
+   `0x20000`/`0x1E0000`, size `0x1C0000` each; storage at `0x3A0000`, size
+   `0x60000`). The dumps contain device credentials — never commit them.
+3. **Build the new image** for the HA profile (commands above).
+4. **Flash over serial:**
+
+   ```bash
+   idf.py -p /dev/ttyUSB1 flash
+   ```
+
+   This writes the bootloader, the partition table, `ota_data_initial.bin` and
+   the application to fixed offsets, so the device comes back on `ota_0` with
+   the new image `VALID` — there is no A/B fallback in this path, and an image
+   already confirmed in `ota_1` is simply de-selected.
+5. **Watch the first boot for a full minute** and confirm the version line and
+   the gate walk:
+
+   ```bash
+   timeout 1m idf.py -p /dev/ttyUSB1 monitor > /tmp/klc_ha_update.log
+   grep 'Firmware:' /tmp/klc_ha_update.log
+   ! grep -qE 'Backtrace:|Guru Meditation' /tmp/klc_ha_update.log
+   ```
+
+   Expect `FILESYSTEM -> CONFIGURATION -> NETWORK -> (PROVISIONING) -> TLS ->
+   ONLINE` (no SYNC stage). If the device cannot reach the broker — a stale
+   certificate or a stale `mqtt.json` — it parks `safe-off`, retries with the
+   bounded backoff and **never confirms the image**; fix the document
+   (TASK-508) or roll back.
+
+**Boot confirmation still gates ONLINE.** `osal_ota` is the only owner in both
+profiles: `osal_ota_init()` runs once at boot and only *reads* the slot state,
+and `osal_ota_confirm_running_image()` is reached only from the supervisor's
+`ONLINE` arm through `ota_boot_confirm_poll()`. So an image that fails any gate
+before `ONLINE` is never confirmed, and once it has been booted
+`PENDING_VERIFY` the bootloader reverts to the previous slot on the next reset.
+`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` is set in all three
+`sdkconfig.defaults*` (`sdkconfig.defaults`, `.esp32s3`, `.esp32c6`).
+
+**Rollback to the previous firmware.** Either re-flash the backed-up image
+(`esptool.py write_flash 0x20000 <backup>.bin`, then confirm the version line),
+or flash the ThingsBoard profile from the same tree — but note that the HA
+profile migrated the storage documents, so returning to ThingsBoard also needs
+the previous `/config/*` documents restored (`docs/HA_MIGRATION_PLAN.md` §6 R5,
+§8.3; TASK-509/TASK-515).
+
+**The L5 helper is not an update mechanism.** `tests/ota/hil_boot_confirm.py`
+writes a slot and `otadata` directly over esptool, without signature or version
+checks, to exercise the pending-verify/rollback path; never use it in the
+field. `TESTING.md` §8.1 documents it.
 
 ## Targets
 
