@@ -296,6 +296,8 @@ class Gates:
                    "configure step requires")
         self.check("server/scripts/test_pki.py" in workflow,
                    "the host job runs the PKI tests")
+        self.check("provision_ha_device.py --self-test" in workflow,
+                   "the host job runs the D6 provisioning self-test")
 
     # -- gate 8 -----------------------------------------------------------
     def gate_ha_profile_ota(self) -> None:

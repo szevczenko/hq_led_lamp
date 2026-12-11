@@ -96,6 +96,16 @@ jobs:
       - name: Run development PKI tests
         run: python3 server/scripts/test_pki.py
 
+      # TASK-508: the D6 provisioning tooling is gated here because it needs
+      # neither a device nor littlefs_util nor operator certificate material.
+      # The self-test mints its own throwaway material with openssl and does
+      # one full dry run into a temporary directory.
+      - name: Check the HA provisioning tooling
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/manufacturing/provision_ha_device.py
+          python3 scripts/manufacturing/provision_ha_device.py --self-test
+
       # Source-level gates of the migration (docs/MIGRATION_PLAN.md §6): README
       # pin vs gitlink, retired schema/API/path symbols, the OTA rollback
       # symbol in every board profile, the single OSAL confirmation owner, the
