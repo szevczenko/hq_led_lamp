@@ -16,7 +16,12 @@
  *
  *   - `session_thingsboard.c` for `CONFIG_HQ_INTEGRATION_THINGSBOARD`,
  *   - the Home Assistant implementation once the profile is completed
- *     (TASK-503A / TASK-506).
+ *     (TASK-506).
+ *
+ * TASK-503A completed the split: the bootstrap provisioning document and its
+ * fallback no longer touch the supervisor, which owns only the gate order
+ * (validated identity first, then the profile's bootstrap enrollment), the
+ * state machine and the supervisor loop.
  *
  * One session per device: the module owns its state, the supervisor never
  * allocates one.
@@ -68,15 +73,42 @@ extern "C" {
 /**
  * @brief Bootstrap enrollment parameters for the current profile.
  *
- * Plain strings: the supervisor fills this from the product documents it
- * validated (the provisioning document of the ThingsBoard profile), so no
- * integration type reaches the caller.
+ * Plain strings: #session_bootstrap_from_document() filled this from the
+ * product document it validated (the provisioning document of the ThingsBoard
+ * profile), so no integration type reaches the caller.
  */
 typedef struct session_bootstrap {
     char device_name[SESSION_BOOTSTRAP_STRING_MAX_LEN + 1U];   /**< Bootstrap device name / client id. */
     char provision_key[SESSION_BOOTSTRAP_STRING_MAX_LEN + 1U]; /**< Enrollment key. */
     char provision_secret[SESSION_BOOTSTRAP_STRING_MAX_LEN + 1U]; /**< Enrollment secret. */
 } session_bootstrap_t;
+
+/**
+ * @brief Read the profile's bootstrap provisioning document (TASK-503A).
+ *
+ * The former `load_bootstrap_provisioning()` of `main/app_main.c`: the
+ * document itself stays profile-owned (the ThingsBoard profile reads
+ * `/config/provisioning.json`) and is validated here, so the supervisor never
+ * names a provisioning type.  The enrollment secret is copied into the
+ * caller's struct and never logged.
+ *
+ * A profile without a bootstrap document (the Home Assistant profile, whose
+ * devices authenticate with an mTLS client certificate) reports false and
+ * leaves the supervisor's fallback to fail off and park degraded.
+ *
+ * @param bootstrap Receives the parameters; untouched unless this returns true.
+ * @return true when the document exists, parses and validates.
+ */
+bool session_bootstrap_from_document(session_bootstrap_t *bootstrap);
+
+/**
+ * @brief Stable name of the outcome of the last
+ *        #session_bootstrap_from_document() call (never NULL).
+ *
+ * Names the profile's document status, so the supervisor logs the documented
+ * reason of an unavailable bootstrap document without owning its vocabulary.
+ */
+const char *session_bootstrap_document_status_name(void);
 
 /* --------------------------------------------------------------------- */
 /* Status type                                                            */

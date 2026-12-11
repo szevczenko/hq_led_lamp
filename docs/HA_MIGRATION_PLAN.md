@@ -85,6 +85,19 @@ whole ThingsBoard closure is part of the current product image.
 | supervisor gate `APP_STATE_ONLINE` | `:1316–1337` | `ota_boot_confirm_poll()`, `tb_application_poll()`, `take_firmware_hint()`, `ota_manager_poll()`, Wi-Fi loss detection |
 | supervisor gate `APP_STATE_OTA` | `:1381–1392` | `tb_application_poll()` (RPC/attributes keep running during the update) + `ota_manager_poll()` |
 
+The table is the audit snapshot of the pre-refactor file (line numbers refer to
+the revision TASK-500 audited). TASK-503 moved every client, callback, OTA and
+application-layer symbol below into `main/session_thingsboard.c` behind
+`main/session.h` (`session_load()`, `session_connect()`, `session_enroll()`,
+`session_poll()`, `session_app_poll()`, `session_is_synchronized()`,
+`session_set_output_suspended()`, `session_take_firmware_hint()`,
+`session_deinit()`), and TASK-503A moved the bootstrap `tb_provisioning_load()`
+fallback into `session_bootstrap_from_document()` /
+`session_bootstrap_document_status_name()`. `main/app_main.c` therefore no
+longer includes `tb_client.h`, `tb_application.h` or `tb_provisioning.h`; it
+keeps the supervisor, the state machine and the gate order, and the auth-reject
+/ re-provisioning bookkeeping of the TLS gate.
+
 The SYNC state and its events exist in the product only because the profile
 enables the platform gate: `components/app_state/include/app_state.h:44` and
 `:62–63` alias `HQ_APP_STATE_SYNC` / `HQ_APP_EVENT_SYNC_*` unconditionally,

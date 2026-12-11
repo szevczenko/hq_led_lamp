@@ -158,7 +158,6 @@
 #include "ota_manager.h"
 #include "sdkconfig.h"
 #include "session.h"
-#include "tb_provisioning.h"
 #include "wifi_provisioning_manager.h"
 
 static const char *TAG = "klc";
@@ -797,38 +796,6 @@ static bool load_device_identity(void)
 }
 
 /**
- * @brief Load the bootstrap provisioning document into session parameters.
- *
- * The document itself (`/config/provisioning.json`) stays product-owned: this
- * is the only place it is read, and the values are handed to the session as
- * plain strings.  The enrollment secret is never logged.
- *
- * @return the #tb_provisioning_status_t of the load; the caller keeps
- *         reporting its documented name.
- */
-static tb_provisioning_status_t load_bootstrap_provisioning(
-    session_bootstrap_t *bootstrap)
-{
-    tb_provisioning_config_t provisioning;
-    tb_provisioning_status_t status;
-
-    memset(&provisioning, 0, sizeof(provisioning));
-    status = tb_provisioning_load(&provisioning);
-    if (status != TB_PROVISIONING_OK || bootstrap == NULL) {
-        return status;
-    }
-
-    (void)snprintf(bootstrap->device_name, sizeof(bootstrap->device_name),
-                   "%s", provisioning.device_name);
-    (void)snprintf(bootstrap->provision_key, sizeof(bootstrap->provision_key),
-                   "%s", provisioning.provision_device_key);
-    (void)snprintf(bootstrap->provision_secret,
-                   sizeof(bootstrap->provision_secret), "%s",
-                   provisioning.provision_device_secret);
-    return TB_PROVISIONING_OK;
-}
-
-/**
  * @brief Re-arm the session with the bootstrap document (re-enrollment).
  *
  * @return true only when the document loaded AND the session accepted the
@@ -838,8 +805,7 @@ static bool bootstrap_provisioning_available(void)
 {
     session_bootstrap_t bootstrap;
 
-    memset(&bootstrap, 0, sizeof(bootstrap));
-    return load_bootstrap_provisioning(&bootstrap) == TB_PROVISIONING_OK &&
+    return session_bootstrap_from_document(&bootstrap) &&
            session_begin_bootstrap(&bootstrap);
 }
 
@@ -850,6 +816,12 @@ static bool bootstrap_provisioning_available(void)
  *         broker/TLS document and the device identity.  The state machine
  *         treats a false result as CONFIG_FAIL and parks the device in the
  *         degraded SAFE_OFF state (recovery through provisioning/reset).
+ *
+ * The bootstrap fallback order is unchanged: a validated identity loads the
+ * session from the identity documents; when the identity is rejected the
+ * profile's bootstrap provisioning document is read through
+ * session_bootstrap_from_document() (TASK-503A) and the session is armed for
+ * enrollment instead.
  */
 static bool load_configuration(void)
 {
@@ -861,12 +833,10 @@ static bool load_configuration(void)
     session_bootstrap_t bootstrap;
     device_identity_status_t identity_status = device_identity_load();
     if (identity_status != DEVICE_IDENTITY_OK) {
-        tb_provisioning_status_t provisioning_status =
-            load_bootstrap_provisioning(&bootstrap);
-        if (provisioning_status != TB_PROVISIONING_OK) {
+        if (!session_bootstrap_from_document(&bootstrap)) {
             ESP_LOGE(TAG, "Device identity and bootstrap provisioning are "
                           "unavailable (%s)",
-                     tb_provisioning_status_name(provisioning_status));
+                     session_bootstrap_document_status_name());
             return false;
         }
         if (!session_begin_bootstrap(&bootstrap) || !session_load()) {

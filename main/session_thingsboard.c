@@ -19,6 +19,13 @@
  * the session.  The descriptor/function names are private to this file; the
  * only public surface is `main/session.h`.
  *
+ * TASK-503A also moved the provisioning fallback: the provisioning document
+ * load behind `load_bootstrap_provisioning()` is now
+ * #session_bootstrap_from_document() here, with its status reported through
+ * #session_bootstrap_document_status_name(), so the supervisor names no
+ * `tb_provisioning` type and the fallback order (validated identity first,
+ * bootstrap document second) stays in `main/app_main.c`.
+ *
  * Behavior is bit-for-bit the previous glue:
  *   - the client is built from the applied broker document
  *     (`mqtt_cfg_load_and_apply()` + `mqtt_cfg_get_server_url()`) and either
@@ -70,9 +77,41 @@ static tb_client_t *s_tb_client;
 static atomic_bool s_tb_connected_pending;
 static bool s_tb_needs_provisioning;
 static tb_provisioning_config_t s_provisioning_config;
+static tb_provisioning_status_t s_bootstrap_document_status =
+    TB_PROVISIONING_NOT_FOUND;
 static session_status_t s_session_status = SESSION_STATUS_UNWIRED;
 static mqtt_cfg_status_t s_session_transport_status = MQTT_CFG_OK;
 static bool s_application_initialized;
+
+/* --------------------------------------------------------------------- */
+/* Bootstrap document                                                     */
+/* --------------------------------------------------------------------- */
+
+bool session_bootstrap_from_document(session_bootstrap_t *bootstrap)
+{
+    tb_provisioning_config_t provisioning;
+
+    memset(&provisioning, 0, sizeof(provisioning));
+    s_bootstrap_document_status = tb_provisioning_load(&provisioning);
+    if (s_bootstrap_document_status != TB_PROVISIONING_OK ||
+        bootstrap == NULL) {
+        return false;
+    }
+
+    (void)snprintf(bootstrap->device_name, sizeof(bootstrap->device_name),
+                   "%s", provisioning.device_name);
+    (void)snprintf(bootstrap->provision_key, sizeof(bootstrap->provision_key),
+                   "%s", provisioning.provision_device_key);
+    (void)snprintf(bootstrap->provision_secret,
+                   sizeof(bootstrap->provision_secret), "%s",
+                   provisioning.provision_device_secret);
+    return true;
+}
+
+const char *session_bootstrap_document_status_name(void)
+{
+    return tb_provisioning_status_name(s_bootstrap_document_status);
+}
 
 /* --------------------------------------------------------------------- */
 /* Status accessors                                                       */

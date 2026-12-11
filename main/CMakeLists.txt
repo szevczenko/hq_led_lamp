@@ -77,6 +77,11 @@ endif()
 idf_component_register(
     SRCS "app_main.c" ${KLC_SESSION_SRC}
     INCLUDE_DIRS "."
+    # `tb_application` / `tb_provisioning` are required by
+    # session_thingsboard.c only; the per-profile REQUIRES of the session
+    # sources is TASK-506's selection (the supervisor itself needs none of
+    # them: TASK-503A moved the last `tb_provisioning` use behind
+    # `main/session.h`).
     REQUIRES lamp_control lamp_fs app_config network_manager mqtt_cfg
              device_identity app_state hq_osal wifi_provisioning_manager
              hq_mongoose hq_thingsboard tb_application tb_provisioning ota_manager
