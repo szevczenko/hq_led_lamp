@@ -81,6 +81,7 @@ jobs:
             network_manager
             network_manager/concurrency
             tb_application
+            ha_application
             wifi_provisioning_manager
             ota_manager
             factory_reset

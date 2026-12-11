@@ -143,6 +143,44 @@ Nothing else in `main/app_main.c` is ThingsBoard-specific: `mongoose_process`,
 kept unchanged. TASK-503/503A only move the ThingsBoard glue behind
 `main/session.h`.
 
+### 2.3a `components/ha_application` as implemented (TASK-504)
+
+Row 4 above is closed by `components/ha_application`, which publishes the
+platform state document and nothing else. Its shape, bound and triggers:
+
+| Item | Value | Where |
+| --- | --- | --- |
+| Document | `{"light":{"on":<bool>,"brightness":<0..100>},"state":"online","uptime_ms":<u32>,"pwm_duty":<0..10000>,"connection_state":"online"}` — the four members the discovery templates read plus the two product members | `ha_application.c`, `ha_application.h` |
+| Source of every member | the applied lamp state (`lamp_control_get_applied_state()`), the duty conversion and the monotonic clock — never a requested value | `ha_app_capture_locked()` |
+| Serialization bound | `HA_APPLICATION_STATE_MAX_BYTES` (192); an overflow suppresses the publish, no truncated JSON | same |
+| Triggers | connect, applied change, periodic (`CONFIG_KLC_TELEMETRY_PERIOD_MS`, reused; the host build falls back to 30 s) | `ha_application_on_connected()`, `_on_state_applied()`, `_poll()` |
+| Suppression | module connect glue **and** `hq_integration_status() == HQ_INTEGRATION_CONNECTION_READY`; nothing queued or retried while down | `ha_app_publish_document()` |
+| Integration access | a two-entry function-pointer table (`publish_state`, `status`) supplied at init, so the host test uses a double and the component never opens a transport | `ha_application_ops_t` |
+| Profile membership | `CMakeLists.txt` skips `idf_component_register()` unless `CONFIG_HQ_INTEGRATION_HOMEASSISTANT`, so the ThingsBoard image has no target for it | `components/ha_application/CMakeLists.txt` |
+| Fail-off | neither `lamp_control_force_inactive()` nor `lamp_control_release_fail_off()` is called (row 15; D8 belongs to TASK-504B) | asserted by `tests/ha_application` |
+
+Implementation status and the one open gap:
+
+* **Done and verified (host):** `tests/ha_application` configures, builds and
+  passes (`ha_application_tests`, `ha_application_overflow_tests`), and the
+  project is part of the CI host matrix.
+* **Done and verified (build closure):** the ThingsBoard-profile ESP32 build
+  passes and `build/project_description.json` lists `tb_application` but not
+  `ha_application`; the component CMakeLists registers itself for
+  `CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y` and does not for the ThingsBoard
+  selection (both checked directly), and the component source compiles for
+  `xtensa-esp32-elf` with the ESP32 toolchain and the product include paths.
+* **Open gap, not closed by TASK-504 — the HA-profile ESP32 build cannot be
+  run yet.** `idf.py -DHQ_PROFILE=homeassistant build` stops at
+  `device_identity`'s `REQUIRES hq_thingsboard` (then `ota_manager`,
+  `tb_provisioning`, `main`'s unconditional `REQUIRES`), which is the gap
+  already recorded in `CMakeLists.txt:102–108` and in the profile defconfig for
+  TASK-503A/506. TASK-504 does not reach into that closure (DoD: no change to
+  `tb_application`, `app_main.c` behavior or the submodule), so the
+  HA-profile image remains buildable only after TASK-506 selects the
+  per-profile `main/CMakeLists.txt` requirements. The component itself adds no
+  new requirement to the ThingsBoard image and none outside the HA profile.
+
 ### 2.4 The fail-off barrier as it stands (the D8 starting point)
 
 The barrier itself is product-owned and integration-neutral:
