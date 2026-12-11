@@ -31,6 +31,9 @@ unsigned lamp_mock_release_calls(void);
 /** @brief Make lamp_control_force_inactive() return @p status. */
 void lamp_mock_set_force_inactive_result(lamp_status_t status);
 
+/** @brief Make lamp_control_release_fail_off() return @p status. */
+void lamp_mock_set_release_result(lamp_status_t status);
+
 #ifdef __cplusplus
 }
 #endif

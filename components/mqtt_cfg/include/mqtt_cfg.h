@@ -29,8 +29,24 @@
  *
  * The fail-off barrier is lifted only by a successful
  * mqtt_cfg_connect() — i.e. after a valid configuration was applied AND
- * the verified TLS connection succeeded.  A Wi-Fi connection alone or any
- * rejected configuration/connection keeps the output latched off.
+ * the verified TLS connection succeeded — or, in a profile whose platform
+ * integration owns the session, by a successful
+ * mqtt_cfg_release_for_external_session() (see below).  A Wi-Fi connection
+ * alone or any rejected configuration/connection keeps the output latched
+ * off.
+ *
+ * External verified-session bridge (D8)
+ * -------------------------------------
+ * A product profile whose platform integration owns the single MQTT
+ * session cannot call mqtt_cfg_connect() (it would start a second
+ * mqtt_app_init() transport).  For that profile the same document is
+ * exposed as a validated parameter set by
+ * mqtt_cfg_get_integration_params(), and the barrier is lifted by
+ * mqtt_cfg_release_for_external_session() once — and only once — the
+ * platform reports a connected session that provably runs those same
+ * verified parameters.  Both functions leave the transport, the
+ * mqtt_config snapshot and mqtt_cfg_connect() untouched; the bridge never
+ * returns certificate or key material, only the logical /cert paths.
  *
  * Logical paths and the LittleFS mount
  * ------------------------------------
@@ -99,6 +115,14 @@ extern "C" {
 
 /** @brief Maximum certificate-path length (excluding terminator). */
 #define MQTT_CFG_PATH_MAX_LEN 128U
+
+/**
+ * @brief Maximum endpoint length (excluding terminator).
+ *
+ * `mqtts://` (8) + hostname (at most #MQTT_CFG_HOSTNAME_MAX_LEN) + ':' (1) +
+ * five port digits (5) = 142, rounded up to a whole buffer.
+ */
+#define MQTT_CFG_ENDPOINT_MAX_LEN 143U
 
 /** @brief Minimum accepted broker port. */
 #define MQTT_CFG_PORT_MIN 1U
@@ -314,6 +338,113 @@ mqtt_cfg_status_t mqtt_cfg_get_server_url(char *out, size_t out_size);
  *         on failure/timeout.
  */
 mqtt_cfg_status_t mqtt_cfg_connect(uint32_t timeout_ms);
+
+/* --------------------------------------------------------------------- */
+/* External verified-session bridge (D8)                                  */
+/* --------------------------------------------------------------------- */
+
+/**
+ * @brief Broker parameters exported for a platform-owned verified session.
+ *
+ * Bounded strings; all of them are logical OSAL paths under /cert (never
+ * certificate or key material) and the endpoint is exactly the value of
+ * mqtt_cfg_get_server_url() for the same document
+ * (`mqtts://<hostname>:<port>`).
+ */
+typedef struct mqtt_cfg_integration_params {
+    /** @brief Verified endpoint, `mqtts://<hostname>:<port>`. */
+    char endpoint[MQTT_CFG_ENDPOINT_MAX_LEN + 1u];
+    /** @brief Logical CA path under #MQTT_CFG_CERT_DIR. */
+    char ca_path[MQTT_CFG_PATH_MAX_LEN + 1u];
+    /** @brief Logical mTLS client certificate path (empty when unused). */
+    char client_cert_path[MQTT_CFG_PATH_MAX_LEN + 1u];
+    /** @brief Logical mTLS client key path (empty when unused). */
+    char client_key_path[MQTT_CFG_PATH_MAX_LEN + 1u];
+} mqtt_cfg_integration_params_t;
+
+/**
+ * @brief Load and validate /config/mqtt.json for an external session owner.
+ *
+ * Runs exactly the same pipeline as mqtt_cfg_load() — bounded read, strict
+ * v1 schema (unknown/duplicate members rejected), the verified-TLS-only
+ * validators (schema version, DNS hostname, port range, `tls_mode ==
+ * "mqtts"`, `skip_verify: false`, every path under #MQTT_CFG_CERT_DIR) — and
+ * then exports only what the platform integration needs to configure its own
+ * verified session:
+ *
+ *   - @c endpoint — `mqtts://<hostname>:<port>`, byte-identical to the value
+ *     mqtt_cfg_get_server_url() reports for the same document,
+ *   - @c ca_path, @c client_cert_path, @c client_key_path — the logical
+ *     /cert paths (the empty string when the document carries none).
+ *
+ * It deliberately does NOT apply anything: mqtt_config is never touched,
+ * mqtt_app_init() is never called, no transport is started, and no
+ * certificate or key material is returned or logged.  The platform
+ * integration stays the single owner of the session and applies these
+ * parameters itself through mqtt_config_apply_verified().
+ *
+ * On success the parameter set is recorded as the current export of this
+ * boot, which is one of the preconditions of
+ * mqtt_cfg_release_for_external_session().  A failed export records
+ * nothing (and clears any previous export), forces the lamp output inactive
+ * and returns the load error, so a rejected document can never leave a
+ * release path open.
+ *
+ * @param[out] out Exported, bounded parameter set (written only on success).
+ *
+ * @return #MQTT_CFG_OK or the same status mqtt_cfg_load() returns for the
+ *         same document.
+ */
+mqtt_cfg_status_t
+mqtt_cfg_get_integration_params(mqtt_cfg_integration_params_t *out);
+
+/**
+ * @brief Release the lamp fail-off barrier for an external verified session.
+ *
+ * The HA-profile counterpart of the re-enable transition inside
+ * mqtt_cfg_connect(): the platform integration owns the single session, so
+ * this function observes it instead of starting one.  The barrier is lifted
+ * only when ALL of the following hold:
+ *
+ *   1. a validated parameter set was exported in this boot by
+ *      mqtt_cfg_get_integration_params() (an export that has since been
+ *      invalidated does not count),
+ *   2. the transport currently reports a connected session
+ *      (mqtt_app_is_connected()), and
+ *   3. the applied mqtt_config snapshot is a verified one: SSL on,
+ *      skip-verify off, a file-path CA under /cert, and the applied address
+ *      byte-equal to the exported endpoint (the same
+ *      mqtt_cfg_applied_transport_matches() evidence mqtt_cfg_connect()
+ *      requires).
+ *
+ * It never starts, stops or reconfigures the transport, never calls
+ * mqtt_app_init()/mqtt_app_deinit(), never touches the mqtt_config setters
+ * and never applies a configuration — the platform integration remains the
+ * only transport owner.  It only calls lamp_control_release_fail_off().
+ *
+ * A failed check keeps the output latched off and returns
+ * #MQTT_CFG_ERR_NOT_APPLIED.  Every successful call performs exactly one
+ * lamp_control_release_fail_off() — the lamp layer treats a release of an
+ * unlatched barrier as a no-op, so a caller may repeat the call (for example
+ * from a periodic supervisor tick) without double-releasing, and a barrier
+ * latched again by a later fail-off is lifted by the next call that still
+ * observes a connected verified session.  Any call that does not observe one
+ * releases nothing.
+ *
+ * Safe in both orders with respect to the platform integration: it may be
+ * called before or after hq_integration_init(); before, condition 2 fails
+ * and nothing is released; after, the integration's verified apply is what
+ * conditions 2 and 3 observe.  The two products never share a profile (D8),
+ * and the paths do not interfere: mqtt_cfg_connect() registers the module's
+ * FAIL-OFF observers through mqtt_app_set_safety_callbacks() and starts its
+ * own transport, while this function registers no callback, starts no
+ * transport and only observes what the platform session reports.
+ *
+ * @return #MQTT_CFG_OK when the barrier was lifted for a connected verified
+ *         session, #MQTT_CFG_ERR_NOT_APPLIED when any condition is missing
+ *         (the output stays inactive).
+ */
+mqtt_cfg_status_t mqtt_cfg_release_for_external_session(void);
 
 #ifdef __cplusplus
 }

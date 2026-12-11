@@ -341,9 +341,8 @@ Product consequence — the design input for TASK-504B and TASK-506:
 > **D8**).
 
 The export is `mqtt_cfg_get_integration_params()` and the release is
-`mqtt_cfg_release_for_external_session()` (TASK-504B). Neither exists yet —
-`grep -n 'integration_params\|release_for_external' components/mqtt_cfg/*.c
-components/mqtt_cfg/include/*.h` is empty at this revision.
+`mqtt_cfg_release_for_external_session()`. Both were added by **TASK-504B**
+(§3.3a); the HA profile's own call site is TASK-506A.
 
 ### 3.3 What the HA profile must *not* do
 
@@ -359,6 +358,22 @@ platform composition, and none of them may appear in `main/`:
 | calling `mqtt_app_set_safety_callbacks()` | the safety-observer slot belongs to the platform safety owner (`0ac5328:src/connectivity/hq_mqtt/include/mqtt_app.h:145–165`) |
 | publishing its own discovery documents | duplicate entity set for the same node id (decision **D2**) |
 | registering the command handler before init | `hq_integration_on_command()` returns `HQ_INTEGRATION_ERR_NOT_INITIALIZED` (`0ac5328:src/integrations/hq_homeassistant/ha_integration.c:940–945`); and `HQ_INTEGRATION_ERR_TRANSPORT` there only means "retried on the next call", never an error |
+
+### 3.3a The fail-off bridge as implemented (TASK-504B)
+
+`components/mqtt_cfg` gained the two D8 entry points, and both leave the
+transport, the `mqtt_config` snapshot and `mqtt_cfg_connect()` untouched:
+
+| Item | Value | Where |
+| --- | --- | --- |
+| Export | `mqtt_cfg_get_integration_params()` reuses the exact `mqtt_cfg_load()` pipeline (`mqtt_cfg_load_document()`: bounded read, strict v1 member set, all validators) and reports `endpoint` = `mqtts://<hostname>:<port>`, `ca_path`, `client_cert_path`, `client_key_path` as bounded strings; it never applies anything and never returns key material | `components/mqtt_cfg/mqtt_cfg.c`, `mqtt_cfg.h` |
+| Export record | a validated export is recorded for this boot; a rejected export clears it, forces the output inactive and returns the same status `mqtt_cfg_load()` returns for that document | same |
+| Release | `mqtt_cfg_release_for_external_session()` calls `lamp_control_release_fail_off()` only when the export is current, `mqtt_app_is_connected()` is true, and the applied snapshot is verified **for exactly the exported parameters** (SSL on, skip-verify off, file-path CA under `/cert`, address/paths byte-equal); otherwise `MQTT_CFG_ERR_NOT_APPLIED` and the lamp stays off | same |
+| Local gate untouched | the export does not set the verified-apply latch, so `mqtt_cfg_connect()` still refuses to start the transport without a local apply; a local apply/load/validate drops the export | same |
+| Callback coexistence | the bridge registers **no** observer; `mqtt_cfg_connect()` keeps `mqtt_app_set_safety_callbacks()`, which the platform defines as additive (invoked *in addition to* the client callbacks, legal before `mqtt_app_init()`), so neither path can clear or inherit the other's slot | `0ac5328:src/connectivity/hq_mqtt/include/mqtt_app.h:145–165` |
+| Order safety | safe before and after `hq_integration_init()`: before it, precondition 2 fails; after it, the integration's `mqtt_config_apply_verified()` is what preconditions 2 and 3 observe. Documented order: export → integrate → release | `components/mqtt_cfg/README.md` |
+| Platform change required | **none** — the pinned gitlink already provides the verified apply, the additive safety observers and the snapshot query | `platform/hq_platform` unchanged (`0ac5328`) |
+| Verification | `tests/mqtt_cfg` (58 tests, real `mqtt_config` codec + mqtt_app/lamp doubles): export values and endpoint identity, the same rejections as `mqtt_cfg_load()`, every refusal precondition, the single release, idempotency, a failed release, re-release after a session loss, and that `mqtt_cfg_connect()` is unchanged | `tests/mqtt_cfg/mqtt_cfg_test.c` |
 
 ## 4. Platform HA wire contract (product view)
 
@@ -762,7 +777,7 @@ this document (which changes no code):
 | Add `defconfig/kitchen_led_controller_ha.defconfig` and the D7 selection | TASK-502 |
 | Create `main/session.h` / `session_thingsboard.c` (no behaviour change) | TASK-503 / TASK-503A |
 | Create `components/ha_application` (state document; commands; D5 initial state) | TASK-504 / TASK-504A |
-| Add `mqtt_cfg_get_integration_params()` / `mqtt_cfg_release_for_external_session()` (D8) | TASK-504B |
+| Add `mqtt_cfg_get_integration_params()` / `mqtt_cfg_release_for_external_session()` (D8) — **done**, see §3.3a | TASK-504B |
 | Prove the platform light-discovery conformance, no duplicate entity (D2) | TASK-505 |
 | Add `main/session_homeassistant.c`, the gate order of §4.6 and the READY-triggered release | TASK-506 / TASK-506A |
 | Document the manual OTA of D3 (c) and keep `tb_ota_manager` out of the HA profile | TASK-507 |
