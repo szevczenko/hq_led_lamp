@@ -7,21 +7,22 @@ never persisted** (ThingsBoard is the desired-state authority in release 1).
 
 | Logical path                     | Content                                                        |
 |----------------------------------|----------------------------------------------------------------|
-| `/config/device.json`            | `schema_version`, `product`, `hardware_revision`, `serial`, `thingsboard_name` |
+| `/config/device.json`            | `schema_version`, `product`, `hardware_revision`, `serial`, `integration_id` |
 | `/config/device.json.tmp`        | atomic-replacement staging copy (removed after each commit)     |
 | `/config/device.json.good`       | last-known-good copy used for recovery                          |
 | `/config/manufacturing.json`     | `schema_version`, `manufacturing_state`, `credential_mode`      |
 
-## Bounded schemas (v1)
+## Bounded schemas
 
-Every product-owned document carries an integral `schema_version`.
-Unknown and duplicate members are rejected (strict schemas), so a secret
-cannot be smuggled into a managed document.
+Every product-owned document carries an integral `schema_version`:
+`/config/device.json` is at schema **2**, `/config/manufacturing.json` at
+schema **1**.  Unknown and duplicate members are rejected (strict schemas),
+so a secret cannot be smuggled into a managed document.
 
 - `product`: string, 1..32 printable ASCII characters
 - `hardware_revision`: 1..16 printable ASCII characters
 - `serial`: 1..32 characters, `A-Z a-z 0-9 -` only
-- `thingsboard_name`: 1..64 printable ASCII characters
+- `integration_id`: 1..64 printable ASCII characters
 - `manufacturing_state`: 0 (unprovisioned), 1 (provisioned), 2 (quarantined)
 - `credential_mode`: 0 (none), 1 (PSK), 2 (mTLS)
 - maximum on-storage document size: 2048 bytes
@@ -80,14 +81,28 @@ fabricated data is returned.
 
 ## Migration (explicit entry points)
 
-- `app_config_register_migration_handler()` registers the hook invoked for
-  documents with `0 <= schema_version < 1`; the hook's output must
-  re-validate against the current schema before it is trusted,
+- `app_config_register_migration_handler()` registers the generic hook; it
+  is invoked only for a `schema_version` in
+  `[APP_CONFIG_OLDEST_SCHEMA_VERSION, current)`.  The oldest supported
+  device schema is **2**, i.e. equal to the current one: **no stored device
+  document is migrated**, and a schema-1 document is refused with
+  `APP_CONFIG_ERR_MIGRATION` (and left untouched) even when a handler is
+  registered.  The hook stays in place for a future schema bump; its output
+  must re-validate against the current schema before it is trusted,
 - `app_config_migrate_stored(kind)` performs an explicit on-storage
   migration: read, migrate, validate, commit through the safe path.
 
 Newer schema versions are always rejected (`APP_CONFIG_ERR_UNKNOWN_SCHEMA`)
 — a device must never trust a document written by newer firmware.
+
+## Schema history
+
+| Version | Change |
+|---------|--------|
+| 1       | Device document with the ThingsBoard-specific device-name member. |
+| 2       | Device document names the identifier `integration_id` (integration-neutral; the ThingsBoard integration uses it as the device name). No data migration. |
+
+`/config/manufacturing.json` stays at schema 1.
 
 ## Secret redaction for diagnostics
 
@@ -102,8 +117,8 @@ Two host test targets run the production source under Unity:
 
 - `tests/app_config` target `app_config_tests`: in-memory OSAL filesystem
   double with deterministic fault injection — success, corruption,
-  recovery and interrupted writes, plus schema rejection, migration,
-  rename-unsupported refusal and redaction,
+  recovery and interrupted writes, plus schema-2 acceptance, schema-1
+  rejection (left untouched), rename-unsupported refusal and redaction,
 - `tests/app_config` target `app_config_posix_lfs_tests`: the **real POSIX
   OSAL backend on a temporary file-backed LittleFS volume**
   (`osal_file_impl.c` + `osal_mount_impl.c` + vendored littlefs `lfs.c`),

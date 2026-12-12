@@ -52,6 +52,17 @@ void mqtt_app_mock_simulate_connect_failure(
 void mqtt_app_mock_simulate_disconnect(mqtt_disconnect_reason_t reason);
 
 /**
+ * @brief Force the transport connection flag directly.
+ *
+ * Models a session that another (platform) owner started: it sets the flag
+ * mqtt_app_is_connected() reports, without starting the mock transport, without
+ * counting an mqtt_app_init() call and without invoking any callback.  Used by
+ * the TASK-504B tests to assert that the external-session release observes an
+ * existing session instead of starting one.
+ */
+void mqtt_app_mock_set_connected(bool connected);
+
+/**
  * @brief Simulate the generic apply-config path (mqtt_config_save() ->
  *        MQTT_CMD_TYPE_APPLY_CONFIG).
  *

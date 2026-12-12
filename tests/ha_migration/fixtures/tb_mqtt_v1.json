@@ -1,0 +1,1 @@
+{"schema_version":1,"hostname":"home-assistance.local","port":8883,"tls_mode":"mqtts","ca_path":"/cert/ca.crt","client_id":"klc-kitchen-01","auth_mode":"runtime","skip_verify":false}

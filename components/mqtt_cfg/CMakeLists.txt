@@ -7,11 +7,11 @@
 # verified transport exclusively through the platform mqtt_config API.
 #
 # Dependency policy:
-#   - `mongoose` (the platform Mongoose configuration + MQTT application
+#   - `hq_mqtt` (the platform MQTT application layer + broker configuration
 #     layers) is PRIVATE: mqtt_cfg's public header exposes only bounded
 #     product types, so mqtt_config/mqtt_app types must not propagate to
 #     product-domain dependents.
-#   - `osal` (file I/O + logging + task delay) is implementation-only.
+#   - `hq_osal` (file I/O + logging + task delay) is implementation-only.
 #   - `json` (cJSON) is the strict-schema document codec; also private.
 #   - `lamp_control` is used for the mandatory fail-off on every
 #     configuration / TLS-connection failure; private as well.
@@ -21,5 +21,5 @@
 idf_component_register(
     SRCS "mqtt_cfg.c"
     INCLUDE_DIRS "include"
-    PRIV_REQUIRES mongoose osal json lamp_control device_identity
+    PRIV_REQUIRES hq_mqtt hq_osal json lamp_control device_identity
 )

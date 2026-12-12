@@ -6,8 +6,15 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Both jobs delegate their work to scripts/ci/, which is also what a developer
+# runs locally (TESTING.md §9): the workflow carries the CI plumbing only, so a
+# local verification and a CI run execute the same commands instead of two
+# copies that drift apart. No step needs a device, operator certificates or a
+# secret; a check whose environment is unavailable is reported as NOT RUN by the
+# scripts, never as a pass.
 jobs:
   build-esp32:
+    name: ESP32 build (both product profiles)
     runs-on: ubuntu-latest
     container:
       image: espressif/idf:v5.5.4
@@ -18,13 +25,30 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Build for ESP32-WROOM-32D
+      # Both product profiles live in this repository (defconfig/), outside the
+      # platform profile set, so the platform CI gate never builds them: this
+      # job builds each one from a fullclean tree. The job runs on every push,
+      # on every pull request and on demand, which covers - and exceeds - the
+      # changes that must always be built (the profile defconfigs and the
+      # platform submodule pointer), so neither profile can rot while the other
+      # one is green. The profile mapping and the per-profile build directories
+      # live in scripts/ci/profile_builds.sh, not here.
+      - name: Build every product profile
+        # The job runs in the espressif/idf container, whose default step shell
+        # is `sh` (dash): it has no `pipefail`, so the step names bash.
+        shell: bash
         run: |
-          . $IDF_PATH/export.sh
-          pip install kconfiglib --quiet && idf.py build
+          set -euo pipefail
+          . "$IDF_PATH/export.sh"
+          # The platform configuration generator (cmake/configure.cmake) and
+          # the platform component registry import kconfiglib for the profile
+          # defconfig, which is a separate consumer of the interpreter from
+          # idf.py itself.
+          pip install kconfiglib --quiet
+          bash scripts/ci/profile_builds.sh
 
   host-tests:
-    name: Host unit and integration tests
+    name: Host matrix (every project under tests/)
     runs-on: ubuntu-latest
 
     steps:
@@ -34,32 +58,75 @@ jobs:
           submodules: recursive
 
       - name: Install host test dependencies
-        run: sudo apt-get update && sudo apt-get install -y build-essential cmake libssl-dev
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake libssl-dev mosquitto
+          # The platform configuration generator (cmake/configure.cmake) needs
+          # kconfiglib (TASK-416). The product host projects do not run it (they
+          # use the hand-written tests/*/config/hq_config.h stubs), but the
+          # platform suite this job may grow does, so it is installed here as
+          # well - in a venv, because the runner's python3 is externally
+          # managed.
+          python3 -m venv "$RUNNER_TEMP/kconfiglib-venv"
+          "$RUNNER_TEMP/kconfiglib-venv/bin/pip" install --quiet kconfiglib
+          echo "$RUNNER_TEMP/kconfiglib-venv/bin" >> "$GITHUB_PATH"
 
-      - name: Build and run product host tests
-        shell: bash
+      # The plaintext broker of tests/tb_application's broker suite. Without it
+      # that suite is registered with SKIP_RETURN_CODE 77 and reports *Skipped*,
+      # which the matrix summary lists as NOT RUN.
+      # The broker runs in a container: the distribution mosquitto package is
+      # confined by AppArmor on the runner and cannot read a configuration file
+      # from /tmp ("Unable to open config file"). The configuration is mounted
+      # read-only from the runner temp directory; it must be world-readable
+      # because the container's mosquitto user is not the runner user.
+      - name: Start a local MQTT broker for the broker integration tests
         run: |
           set -euo pipefail
-          projects=(
-            lamp_control
-            app_config
-            app_state
-            device_identity
-            lamp_fs
-            mqtt_cfg
-            network_manager
-            network_manager/concurrency
-            tb_application
-            wifi_provisioning_manager
-            ota_manager
-            factory_reset
-          )
-          for project in "${projects[@]}"; do
-            build_dir="build/host-tests/${project//\//_}"
-            cmake -S "tests/$project" -B "$build_dir"
-            cmake --build "$build_dir" --parallel
-            ctest --test-dir "$build_dir" --output-on-failure
+          conf="$RUNNER_TEMP/tb_it_mosquitto.conf"
+          printf 'listener 1884\nallow_anonymous true\n' > "$conf"
+          chmod 644 "$conf"
+          docker run -d --name tb-it-mosquitto \
+            -p 127.0.0.1:1884:1884 \
+            -v "$conf:/mosquitto/config/mosquitto.conf:ro" \
+            eclipse-mosquitto:2
+          # The published port accepts connections before the broker inside the
+          # container does, so readiness is the broker's own log line.
+          for _ in $(seq 1 60); do
+            if docker logs tb-it-mosquitto 2>&1 | grep -q 'running'; then exit 0; fi
+            sleep 0.5
           done
+          docker logs tb-it-mosquitto >&2 || true
+          echo "MQTT broker did not come up on 127.0.0.1:1884" >&2
+          exit 1
 
-      - name: Run development PKI tests
-        run: python3 server/scripts/test_pki.py
+      # Every host project below tests/ - discovered from the tree, so a new
+      # project is in the matrix the moment it exists - configured, built and
+      # run with ctest, plus the Python checks that need neither a device nor
+      # operator material:
+      #
+      #   - server/scripts/test_pki.py (development PKI),
+      #   - provision_ha_device.py --self-test (TASK-508, D6),
+      #   - generate_ha_payload.py --self-test (TASK-509, H4); the fixtures it
+      #     emits are the ones tests/ha_migration feeds to the real
+      #     app_config/mqtt_cfg validators,
+      #   - every host project of tests/, including tests/ha_application with
+      #     its product-level mTLS broker test (TASK-510). That one needs an
+      #     mTLS listener and operator certificates, so here it exits 77 and
+      #     ctest reports SKIPPED; the platform's own transport, discovery and
+      #     last-will broker behaviour is covered by the pinned platform's job
+      #     (platform/hq_platform/scripts/validate_broker_integration_tests.sh)
+      #     and is deliberately not duplicated by this repository.
+      - name: Run the host test matrix
+        shell: bash
+        env:
+          TB_IT_MQTT_URL: mqtt://127.0.0.1:1884
+        run: bash scripts/ci/host_matrix.sh
+
+      # Source-level gates of the migration (docs/MIGRATION_PLAN.md §6): README
+      # pin vs gitlink, retired schema/API/path symbols, the OTA rollback symbol
+      # in every board profile, the single OSAL confirmation owner, the host
+      # matrix vs the tree, both product profiles' symbol closures, the
+      # retained ThingsBoard disposition of D1 (docs/HA_MIGRATION_PLAN.md §11)
+      # and this workflow's own contract.
+      - name: Check the migration gates
+        run: python3 scripts/ci/check_migration_gates.py

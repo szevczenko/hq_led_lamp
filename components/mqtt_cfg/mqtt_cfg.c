@@ -105,6 +105,26 @@ static atomic_bool s_connect_failed;
 static atomic_bool s_auth_rejected;
 
 /* --------------------------------------------------------------------- */
+/* External verified-session bridge state (D8)                             */
+/* --------------------------------------------------------------------- */
+
+/**
+ * @brief Parameter set exported for a platform-owned verified session.
+ *
+ * Written only by mqtt_cfg_get_integration_params(), read only by
+ * mqtt_cfg_release_for_external_session(); both under the module lock.  It
+ * holds logical `/cert` paths and the endpoint — never certificate or key
+ * material.
+ */
+static mqtt_cfg_integration_params_t s_external_params;
+
+/** @brief True while a validated parameter set is exported in this boot. */
+static bool s_external_exported = false;
+
+/** @brief Drop the exported parameter set (defined with the bridge below). */
+static void mqtt_cfg_external_reset_locked(void);
+
+/* --------------------------------------------------------------------- */
 /* Local helpers                                                          */
 /* --------------------------------------------------------------------- */
 
@@ -792,6 +812,7 @@ mqtt_cfg_status_t mqtt_cfg_validate(const mqtt_cfg_t *cfg)
          * fail-off, and then reconnect stale transport state. */
         s_verified_applied = false;
         mqtt_config_invalidate_verified();
+        mqtt_cfg_external_reset_locked();
     }
     mqtt_cfg_unlock();
 
@@ -806,24 +827,26 @@ mqtt_cfg_status_t mqtt_cfg_validate(const mqtt_cfg_t *cfg)
 /* Load                                                                   */
 /* --------------------------------------------------------------------- */
 
-mqtt_cfg_status_t mqtt_cfg_load(mqtt_cfg_t *out)
+/**
+ * @brief Shared bounded read + strict parse + policy validation.
+ *
+ * Both mqtt_cfg_load() and mqtt_cfg_get_integration_params() run exactly this
+ * pipeline, so an external session owner rejects the same documents as the
+ * local owner does.  Nothing here touches the transport: the caller decides
+ * what to do with the accepted configuration.
+ *
+ * @param[out] out Parsed and validated configuration (written only on
+ *                 success).
+ *
+ * @return #MQTT_CFG_OK or the first failure code; every failure is already
+ *         logged and forces the lamp output inactive.
+ */
+static mqtt_cfg_status_t mqtt_cfg_load_document(mqtt_cfg_t *out)
 {
     char *json = NULL;
     size_t json_len = 0u;
     cJSON *root = NULL;
     mqtt_cfg_status_t status = MQTT_CFG_ERR_IO;
-
-    if (out == NULL)
-    {
-        /* Every load failure forces the output inactive (fail-off
-         * contract); an invalid argument is a failure like any other. */
-        mqtt_cfg_lock();
-        s_verified_applied = false;
-        mqtt_config_invalidate_verified();
-        mqtt_cfg_unlock();
-        mqtt_cfg_fail_off();
-        return MQTT_CFG_ERR_INVALID_ARGUMENT;
-    }
 
     json = mqtt_cfg_read_file(MQTT_CFG_FILE_PATH, MQTT_CFG_MAX_FILE_BYTES,
                               &json_len);
@@ -870,23 +893,59 @@ mqtt_cfg_status_t mqtt_cfg_load(mqtt_cfg_t *out)
     *out = parsed;
     cJSON_Delete(root);
     free(json);
+    return MQTT_CFG_OK;
+
+fail:
+    cJSON_Delete(root);
+    free(json);
+    osal_log_error("mqtt_cfg: mqtt.json rejected: %d (%s)",
+                   (int)status, mqtt_cfg_status_name(status));
+    return status;
+}
+
+/* --------------------------------------------------------------------- */
+/* Load (local owner)                                                     */
+/* --------------------------------------------------------------------- */
+
+mqtt_cfg_status_t mqtt_cfg_load(mqtt_cfg_t *out)
+{
+    mqtt_cfg_t parsed;
+    mqtt_cfg_status_t status;
+
+    if (out == NULL)
+    {
+        /* Every load failure forces the output inactive (fail-off
+         * contract); an invalid argument is a failure like any other. */
+        mqtt_cfg_lock();
+        s_verified_applied = false;
+        mqtt_config_invalidate_verified();
+        mqtt_cfg_external_reset_locked();
+        mqtt_cfg_unlock();
+        mqtt_cfg_fail_off();
+        return MQTT_CFG_ERR_INVALID_ARGUMENT;
+    }
+
+    status = mqtt_cfg_load_document(&parsed);
+    if (status != MQTT_CFG_OK)
+    {
+        /* A rejected document also closes any previously applied transport
+         * gate: a caller could otherwise load a bad document, observe
+         * fail-off, and then reconnect stale transport state. */
+        mqtt_cfg_lock();
+        s_verified_applied = false;
+        mqtt_config_invalidate_verified();
+        mqtt_cfg_external_reset_locked();
+        mqtt_cfg_unlock();
+        mqtt_cfg_fail_off();
+        return status;
+    }
+
+    *out = parsed;
     osal_log_info("mqtt_cfg: loaded mqtt.json hostname=%s port=%u "
                   "client_id=%s auth_mode=%d tls_mode=mqtts ca=%s",
                   parsed.hostname, (unsigned)parsed.port, parsed.client_id,
                   (int)parsed.auth_mode, parsed.ca_path);
     return MQTT_CFG_OK;
-
-fail:
-    mqtt_cfg_lock();
-    s_verified_applied = false;
-    mqtt_config_invalidate_verified();
-    mqtt_cfg_unlock();
-    cJSON_Delete(root);
-    free(json);
-    osal_log_error("mqtt_cfg: mqtt.json rejected: %d (%s)",
-                   (int)status, mqtt_cfg_status_name(status));
-    mqtt_cfg_fail_off();
-    return status;
 }
 
 /* --------------------------------------------------------------------- */
@@ -920,6 +979,10 @@ mqtt_cfg_status_t mqtt_cfg_apply(const mqtt_cfg_t *cfg)
     atomic_store_explicit(&s_waiting_for_connection, false,
                           memory_order_relaxed);
     s_verified_applied = false;
+    /* An apply takes the transport over: any exported parameter set belongs to
+     * an external owner that the new apply replaces, so the bridge must not
+     * authorize the lamp against it afterwards. */
+    mqtt_cfg_external_reset_locked();
     mqtt_cfg_unlock();
     mqtt_config_invalidate_verified();
 
@@ -1037,6 +1100,220 @@ mqtt_cfg_status_t mqtt_cfg_get_server_url(char *out, size_t out_size)
     }
     memcpy(out, verified_url, url_len + 1u);
     return MQTT_CFG_OK;
+}
+
+/* --------------------------------------------------------------------- */
+/* External verified-session bridge (D8)                                  */
+/* --------------------------------------------------------------------- */
+
+/** @brief Format the verified endpoint of an accepted configuration. */
+static mqtt_cfg_status_t
+mqtt_cfg_format_endpoint(const mqtt_cfg_t *cfg, char *out, size_t out_size)
+{
+    int written = snprintf(out, out_size, MQTT_CFG_ADDRESS_FMT, cfg->hostname,
+                           (unsigned)cfg->port);
+
+    if (written < 0 || (size_t)written >= out_size)
+    {
+        out[0] = '\0';
+        return MQTT_CFG_ERR_BOUNDS;
+    }
+    return MQTT_CFG_OK;
+}
+
+/** @brief Clear the exported parameter set (a failed export left none). */
+static void mqtt_cfg_external_reset_locked(void)
+{
+    memset(&s_external_params, 0, sizeof(s_external_params));
+    s_external_exported = false;
+}
+
+/**
+ * @brief Do the applied transport values match the exported parameter set?
+ *
+ * Runs under the module lock and adds the endpoint/path identity to the
+ * verified-snapshot check: mqtt_config_verified_is_current() alone would
+ * accept a verified snapshot of a *different* document (another product's
+ * apply, or a document changed between export and session start), and that
+ * session must never authorize the lamp.  A path the document does not carry
+ * must be absent from the transport, so a leftover identity from an earlier
+ * session is a mismatch too.
+ */
+static bool mqtt_cfg_external_transport_matches_locked(void)
+{
+    mqtt_cert_source_t source = MQTT_CERT_SOURCE_NONE;
+    const char *value = NULL;
+    const char *address;
+
+    if (!mqtt_cfg_applied_transport_matches())
+    {
+        return false;
+    }
+
+    address = mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS);
+    if (address == NULL ||
+        strcmp(address, s_external_params.endpoint) != 0)
+    {
+        return false;
+    }
+
+    if (!mqtt_config_get_cert_source(&source, &value,
+                                     MQTT_CONFIG_VALUE_CERT))
+    {
+        return false;
+    }
+    if (source != MQTT_CERT_SOURCE_FILE_PATH || value == NULL ||
+        strcmp(value, s_external_params.ca_path) != 0)
+    {
+        return false;
+    }
+
+    const mqtt_config_value_t keys[] = { MQTT_CONFIG_VALUE_CLIENT_CERT,
+                                         MQTT_CONFIG_VALUE_CLIENT_KEY };
+    const char *const expected[] = { s_external_params.client_cert_path,
+                                     s_external_params.client_key_path };
+
+    for (size_t i = 0u; i < sizeof(keys) / sizeof(keys[0]); ++i)
+    {
+        source = MQTT_CERT_SOURCE_NONE;
+        value = NULL;
+        if (!mqtt_config_get_cert_source(&source, &value, keys[i]))
+        {
+            return false;
+        }
+        if (expected[i][0] == '\0')
+        {
+            /* The document carries no client material: a leftover mTLS
+             * identity from an earlier session is not this configuration. */
+            if (source != MQTT_CERT_SOURCE_NONE ||
+                (value != NULL && value[0] != '\0'))
+            {
+                return false;
+            }
+            continue;
+        }
+        if (source != MQTT_CERT_SOURCE_FILE_PATH || value == NULL ||
+            strcmp(value, expected[i]) != 0)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+mqtt_cfg_status_t
+mqtt_cfg_get_integration_params(mqtt_cfg_integration_params_t *out)
+{
+    mqtt_cfg_t parsed;
+    mqtt_cfg_integration_params_t exported;
+    mqtt_cfg_status_t status;
+
+    if (out == NULL)
+    {
+        /* Same fail-off rule as mqtt_cfg_load(NULL): a rejected export is a
+         * failure like any other and must not leave a release path open. */
+        mqtt_cfg_lock();
+        mqtt_cfg_external_reset_locked();
+        mqtt_cfg_unlock();
+        mqtt_cfg_fail_off();
+        return MQTT_CFG_ERR_INVALID_ARGUMENT;
+    }
+
+    memset(&exported, 0, sizeof(exported));
+
+    /* Exactly the validators mqtt_cfg_load() runs: schema v1, strict member
+     * set, DNS hostname, port range, mqtts only, skip_verify rejected, every
+     * certificate path under /cert. */
+    status = mqtt_cfg_load_document(&parsed);
+    if (status == MQTT_CFG_OK)
+    {
+        status = mqtt_cfg_format_endpoint(&parsed, exported.endpoint,
+                                          sizeof(exported.endpoint));
+    }
+    if (status != MQTT_CFG_OK)
+    {
+        mqtt_cfg_lock();
+        mqtt_cfg_external_reset_locked();
+        mqtt_cfg_unlock();
+        mqtt_cfg_fail_off();
+        return status;
+    }
+
+    memcpy(exported.ca_path, parsed.ca_path, sizeof(exported.ca_path));
+    memcpy(exported.client_cert_path, parsed.client_cert_path,
+           sizeof(exported.client_cert_path));
+    memcpy(exported.client_key_path, parsed.client_key_path,
+           sizeof(exported.client_key_path));
+
+    mqtt_cfg_lock();
+    s_external_params = exported;
+    s_external_exported = true;
+    mqtt_cfg_unlock();
+
+    *out = exported;
+
+    /* Log the export without any certificate content: the endpoint and the
+     * logical /cert paths are configuration, not secret. */
+    osal_log_info("mqtt_cfg: integration parameters exported: %s ca=%s",
+                  exported.endpoint, exported.ca_path);
+    return MQTT_CFG_OK;
+}
+
+mqtt_cfg_status_t mqtt_cfg_release_for_external_session(void)
+{
+    char endpoint[MQTT_CFG_ENDPOINT_MAX_LEN + 1u];
+    lamp_status_t lamp_status = LAMP_OK;
+    bool release = false;
+    bool exported;
+
+    /* All three conditions are checked under the module lock, so a concurrent
+     * export cannot replace the evidence mid-check and the barrier release
+     * forms one critical section with the state that justifies it (the same
+     * structure as the release inside mqtt_cfg_connect()).  Nothing here
+     * blocks and no called function takes this lock, so no deadlock can form
+     * with the transport thread. */
+    mqtt_cfg_lock();
+    exported = s_external_exported;
+    if (exported && mqtt_app_is_connected() &&
+        mqtt_cfg_external_transport_matches_locked())
+    {
+        memcpy(endpoint, s_external_params.endpoint, sizeof(endpoint));
+        release = true;
+    }
+
+    if (release)
+    {
+        /* The single re-enable transition of the external-session profile:
+         * exported parameters + connected session + verified snapshot running
+         * exactly those parameters.  Performed under the lock, like the
+         * release in mqtt_cfg_connect(); the lamp release is a fast,
+         * non-blocking call. */
+        lamp_status = lamp_control_release_fail_off();
+    }
+    mqtt_cfg_unlock();
+
+    if (release)
+    {
+        if (lamp_status != LAMP_OK)
+        {
+            osal_log_error("mqtt_cfg: external fail-off release failed: %d",
+                           (int)lamp_status);
+            return MQTT_CFG_ERR_APPLY;
+        }
+        osal_log_info("mqtt_cfg: fail-off released for external verified "
+                      "session (%s)",
+                      endpoint);
+        return MQTT_CFG_OK;
+    }
+
+    /* Doubt is resolved as "keep the lamp off" and names the missing
+     * precondition; nothing is released on partial evidence. */
+    osal_log_warning("mqtt_cfg: external fail-off release refused "
+                     "(exported=%d connected=%d verified=%d)",
+                     exported ? 1 : 0, mqtt_app_is_connected() ? 1 : 0,
+                     mqtt_cfg_applied_transport_matches() ? 1 : 0);
+    return MQTT_CFG_ERR_NOT_APPLIED;
 }
 
 /* --------------------------------------------------------------------- */

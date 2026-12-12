@@ -6,8 +6,9 @@
  * This test compiles the REAL platform Wi-Fi manager (wifi_managment.c) and
  * its persistence module (wifi_config.c) and drives the exact submission
  * sequence the portal POST /api/v1/wifi/credentials handler executes
- * (platform/hq_platform/src/wifi_provisioning/wifi_http_provisioning.c:
- * wifi_mgmt_set_ap_name() + wifi_mgmt_set_password() + wifi_mgmt_connect())
+ * (platform/hq_platform/src/connectivity/hq_wifi_provisioning/
+ * wifi_http_provisioning.c: wifi_mgmt_set_ap_name() +
+ * wifi_mgmt_set_password() + wifi_mgmt_connect())
  * against:
  *
  *   - a deterministic radio double (wifi_hal_mock_min.c) that rejects the

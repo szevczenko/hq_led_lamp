@@ -22,11 +22,11 @@ def main() -> int:
 
     documents = {
         "config/device.json": {
-            "schema_version": 1,
+            "schema_version": 2,
             "product": "HQ Lamp",
             "hardware_revision": "B",
             "serial": device_name,
-            "thingsboard_name": device_name,
+            "integration_id": device_name,
         },
         "config/manufacturing.json": {
             "schema_version": 1,

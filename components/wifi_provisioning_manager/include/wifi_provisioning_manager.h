@@ -7,7 +7,7 @@
  *
  * Purpose
  * -------
- * The platform provisioning application (hq_platform `wifi_provisioning`
+ * The platform provisioning application (hq_platform `hq_wifi_provisioning`
  * component: `wifi_http_provisioning_start_ex/stop/get_state/is_reachable`,
  * captive DNS, HTTP portal on the shared Mongoose process) is treated as an
  * external dependency with a platform-internal API (platform lifecycle
@@ -36,10 +36,10 @@
  * Product decision ownership
  * --------------------------
  * Since TASK-131 the platform's automatic fallback controller
- * (CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK=y with a bounded
- * CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS budget, see
- * sdkconfig.defaults) is COMPILED IN.  Since TASK-132 the adapter registers
- * its product notification handler with the controller
+ * (CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK=y with a bounded
+ * CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS budget, see
+ * defconfig/kitchen_led_controller.defconfig) is COMPILED IN.  Since TASK-132
+ * the adapter registers its product notification handler with the controller
  * (wifi_provisioning_controller_init_with_config()) and translates the
  * controller's state-change notifications into product provisioning events
  * (STARTED/SUCCEEDED/FAILED) consumed through

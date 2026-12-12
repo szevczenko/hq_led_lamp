@@ -106,6 +106,11 @@ void mqtt_app_mock_simulate_disconnect(mqtt_disconnect_reason_t reason)
     }
 }
 
+void mqtt_app_mock_set_connected(bool connected)
+{
+    s_connected = connected;
+}
+
 void mqtt_app_mock_simulate_apply_config(void)
 {
     mqtt_config_snapshot_t snapshot;

@@ -31,11 +31,15 @@ set(MQTT_CFG_DIR     ${CMAKE_CURRENT_LIST_DIR}/../../components/mqtt_cfg)
 set(DEVICE_IDENTITY_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../components/device_identity/include)
 set(LAMP_CONTROL_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../components/lamp_control/include)
 set(DEVICE_IDENTITY_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../components/device_identity/include)
-set(HAL_INCLUDE_DIR  ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hal/include)
-set(OSAL_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/osal)
+set(HAL_INCLUDE_DIR  ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hal/hq_hal/include)
+set(OSAL_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/core/hq_osal)
 set(OSAL_INCLUDE_DIR  ${OSAL_DIR}/include)
 set(OSAL_IMPL_DIR     ${OSAL_DIR}/posix)
-set(MONGOOSE_DIR      ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/mongoose)
+set(MQTT_DIR          ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_mqtt)
+set(MQTT_INCLUDE_DIR  ${MQTT_DIR}/include)
+set(MQTT_PRIVATE_DIR  ${MQTT_DIR}/private)
+set(MQTT_BACKEND_DIR  ${MQTT_DIR}/backends/mongoose)
+set(MONGOOSE_DIR      ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_mongoose)
 set(LITTLEFS_DIR      ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/third_party/littlefs)
 set(CJSON_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/third_party/cJSON)
 set(CERT_DIR          ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/cert)
@@ -54,7 +58,7 @@ add_executable(mqtt_cfg_tests
     ${CMAKE_CURRENT_LIST_DIR}/lamp_control_mock.c
     ${CMAKE_CURRENT_LIST_DIR}/device_identity_mock.c
     ${MQTT_CFG_DIR}/mqtt_cfg.c
-    ${MONGOOSE_DIR}/mqtt_config.c
+    ${MQTT_DIR}/mqtt_config.c
     ${OSAL_IMPL_DIR}/osal_file_impl.c
     ${OSAL_IMPL_DIR}/osal_dir_impl.c
     ${OSAL_IMPL_DIR}/osal_mount_impl.c
@@ -79,6 +83,7 @@ target_include_directories(mqtt_cfg_tests PRIVATE
     ${HAL_INCLUDE_DIR}
     ${OSAL_INCLUDE_DIR}
     ${OSAL_IMPL_DIR}
+    ${MQTT_INCLUDE_DIR}
     ${MONGOOSE_DIR}
     ${LITTLEFS_DIR}
     ${LITTLEFS_DIR}/bd
@@ -96,7 +101,7 @@ target_compile_options(mqtt_cfg_tests PRIVATE -Wall -Wextra -Werror -Wpedantic)
 set_source_files_properties(${CJSON_DIR}/cJSON.c ${UNITY_DIR}/unity.c
     ${LITTLEFS_DIR}/lfs.c ${LITTLEFS_DIR}/lfs_util.c
     ${LITTLEFS_DIR}/bd/lfs_filebd.c
-    ${MONGOOSE_DIR}/mqtt_config.c
+    ${MQTT_DIR}/mqtt_config.c
     PROPERTIES COMPILE_OPTIONS "-w")
 
 target_compile_definitions(mqtt_cfg_tests PRIVATE
@@ -130,8 +135,9 @@ add_executable(mqtt_cfg_tls_it_tests
     ${CMAKE_CURRENT_LIST_DIR}/lamp_control_mock.c
     ${CMAKE_CURRENT_LIST_DIR}/device_identity_mock.c
     ${MQTT_CFG_DIR}/mqtt_cfg.c
-    ${MONGOOSE_DIR}/mqtt_app.c
-    ${MONGOOSE_DIR}/mqtt_config.c
+    ${MQTT_DIR}/mqtt_app.c
+    ${MQTT_DIR}/mqtt_config.c
+    ${MQTT_BACKEND_DIR}/mqtt_backend_mongoose.c
     ${MONGOOSE_DIR}/mongoose.c
     ${MONGOOSE_DIR}/mongoose_process.c
     ${OSAL_IMPL_DIR}/osal_assert.c
@@ -161,6 +167,8 @@ target_include_directories(mqtt_cfg_tls_it_tests PRIVATE
     ${HAL_INCLUDE_DIR}
     ${OSAL_INCLUDE_DIR}
     ${OSAL_IMPL_DIR}
+    ${MQTT_INCLUDE_DIR}
+    ${MQTT_PRIVATE_DIR}
     ${MONGOOSE_DIR}
     ${MONGOOSE_POSIX_DIR}
     ${LITTLEFS_DIR}
@@ -180,8 +188,9 @@ set_source_files_properties(${CJSON_DIR}/cJSON.c ${UNITY_DIR}/unity.c
     ${LITTLEFS_DIR}/lfs.c ${LITTLEFS_DIR}/lfs_util.c
     ${LITTLEFS_DIR}/bd/lfs_filebd.c
     ${MONGOOSE_DIR}/mongoose.c
-    ${MONGOOSE_DIR}/mqtt_app.c
-    ${MONGOOSE_DIR}/mqtt_config.c
+    ${MQTT_DIR}/mqtt_app.c
+    ${MQTT_DIR}/mqtt_config.c
+    ${MQTT_BACKEND_DIR}/mqtt_backend_mongoose.c
     ${MONGOOSE_DIR}/mongoose_process.c
     ${OSAL_IMPL_DIR}/osal_assert.c
     ${OSAL_IMPL_DIR}/osal_bin_sem_impl.c

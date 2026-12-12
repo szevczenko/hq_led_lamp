@@ -76,7 +76,7 @@ versioned independently.
 - `include/device_identity.h` — normative public API and contract.
 - `device_identity.c` — implementation.
 - `CMakeLists.txt` — ESP-IDF component registration
-  (`PRIV_REQUIRES osal json app_config lamp_control`).
+  (`PRIV_REQUIRES hq_osal json app_config lamp_control hq_thingsboard`).
 - `../tests/device_identity` — host tests.
 
 ## Host tests

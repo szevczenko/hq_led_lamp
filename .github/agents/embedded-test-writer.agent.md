@@ -22,6 +22,10 @@ Your default workflow is analysis first, then explicit approval before code chan
 - Do not edit generated build output unless the user explicitly asks.
 - Do not change production logic unless a small testability seam is required and clearly justified.
 - Do not add flaky timing-dependent tests when a fake clock, deterministic mock, or direct callback path is available.
+- Do not edit anything inside `platform/hq_platform/`; it is a pinned submodule used as read-only evidence by the host suites.
+- Keep the hand-written `tests/*/config/hq_config.h` stubs in step with
+  `defconfig/kitchen_led_controller.defconfig`: they mirror the product profile
+  because the host projects do not run the platform configure step.
 - Do not make code changes before summarizing the local findings and asking for approval.
 
 ## Working Style

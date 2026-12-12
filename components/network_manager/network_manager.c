@@ -19,6 +19,7 @@
 #endif
 
 #include "hq_net.h"
+#include "hq_net_wifi.h"
 #include "lamp_control.h"
 #include "osal_log.h"
 #ifdef HQ_NET_TEST_OBSERVABILITY
@@ -43,17 +44,20 @@ int network_manager_start(const network_callbacks_t *callbacks)
         return NETWORK_ERR_INVALID_ARGUMENT;
     }
 
-    hq_net_config_t config = {
-        .backend = HQ_NET_BACKEND_WIFI,
+    static const hq_net_wifi_config_t wifi_config = {
 #if defined(CONFIG_KLC_WIFI_DEFAULT_MODE_APSTA)
-        .startup_mode = HQ_NET_STARTUP_MODE_PROVISIONING,
-    .provisioning_ap_name = WIFI_AP_NAME,
-    .provisioning_ap_password = WIFI_AP_PASSWORD,
+        .startup_mode = HQ_NET_WIFI_STARTUP_MODE_PROVISIONING,
+        .provisioning_ap_name = WIFI_AP_NAME,
+        .provisioning_ap_password = WIFI_AP_PASSWORD,
 #elif defined(CONFIG_KLC_WIFI_DEFAULT_MODE_CLIENT)
-        .startup_mode = HQ_NET_STARTUP_MODE_STATION_ONLY,
+        .startup_mode = HQ_NET_WIFI_STARTUP_MODE_STATION_ONLY,
 #else
 #error "Select CONFIG_KLC_WIFI_DEFAULT_MODE_APSTA or CONFIG_KLC_WIFI_DEFAULT_MODE_CLIENT"
 #endif
+    };
+    hq_net_config_t config = {
+        .backend = HQ_NET_BACKEND_WIFI,
+        .backend_config = &wifi_config,
     };
     hq_net_callbacks_t platform_callbacks = {
         .on_connected = callbacks->on_connected,
@@ -77,12 +81,12 @@ bool network_manager_is_connected(void)
 
 int network_manager_get_rssi(int *dbm)
 {
-    return hq_net_get_rssi(dbm) ? NETWORK_OK : NETWORK_ERR_START_FAILED;
+    return hq_net_wifi_get_rssi(dbm) ? NETWORK_OK : NETWORK_ERR_START_FAILED;
 }
 
 bool network_manager_erase_credentials(void)
 {
-    return hq_net_forget_credentials();
+    return hq_net_wifi_forget_credentials();
 }
 
 int network_manager_reconnect(void)

@@ -26,11 +26,14 @@ project(hq_led_lamp_network_manager_tests LANGUAGES C)
 
 set(NETWORK_MANAGER_DIR ${CMAKE_CURRENT_LIST_DIR}/../../components/network_manager)
 set(LAMP_CONTROL_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../components/lamp_control/include)
-set(HAL_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hal/include)
-set(OSAL_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/osal/include)
-set(OSAL_IMPL_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/osal/posix)
-set(WIFI_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/wifi)
-set(NET_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hq_net/include)
+set(HAL_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hal/hq_hal/include)
+set(OSAL_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/core/hq_osal/include)
+set(OSAL_IMPL_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/core/hq_osal/posix)
+set(WIFI_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_wifi)
+set(NET_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_net)
+set(NET_INCLUDE_DIR ${NET_DIR}/include)
+set(NET_PRIVATE_DIR ${NET_DIR}/private)
+set(NET_WIFI_BACKEND_SOURCE ${NET_DIR}/backends/wifi/hq_net_backend_wifi.c)
 set(LAMP_CONTROL_UNITY_DIR ${CMAKE_CURRENT_LIST_DIR}/../lamp_control/unity)
 
 find_package(Threads REQUIRED)
@@ -41,7 +44,8 @@ add_executable(network_manager_tests
     ${CMAKE_CURRENT_LIST_DIR}/osal_test_support.c
     ${CMAKE_CURRENT_LIST_DIR}/lamp_control_mock.c
     ${NETWORK_MANAGER_DIR}/network_manager.c
-    ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hq_net/hq_net.c
+    ${NET_DIR}/hq_net.c
+    ${NET_WIFI_BACKEND_SOURCE}
     ${LAMP_CONTROL_UNITY_DIR}/unity.c
 )
 
@@ -53,6 +57,7 @@ target_include_directories(network_manager_tests PRIVATE
     ${OSAL_IMPL_DIR}
     ${WIFI_INCLUDE_DIR}
     ${NET_INCLUDE_DIR}
+    ${NET_PRIVATE_DIR}
     ${CMAKE_CURRENT_LIST_DIR}
     ${CMAKE_CURRENT_LIST_DIR}/config
     ${LAMP_CONTROL_UNITY_DIR}

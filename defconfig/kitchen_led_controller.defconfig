@@ -1,0 +1,74 @@
+# Kitchen LED Controller product profile — kitchen_led_controller
+#
+# The single source of the hq_platform component closure of this product:
+# the root CMakeLists.txt points HQ_DEFCONFIG at this file and derives
+# EXTRA_COMPONENT_DIRS from the platform component registry
+# (cmake/hq_components.cmake), so a component disabled here is absent from
+# the build and cannot be requested by any product CMakeLists.txt.
+#
+# Components built: the platform core (hq_osal, hq_storage, hq_app_services,
+# hq_hal, hq_input), the Wi-Fi stack (hq_wifi, hq_mongoose,
+# hq_wifi_provisioning), the network service (hq_net with its Wi-Fi backend),
+# the MQTT client (hq_mqtt) and the ThingsBoard integration (hq_thingsboard)
+# behind the header-only hq_integration contract.
+#
+# Not built, and explicitly disabled below because the platform defaults them
+# to y: the safety domain logic (HQ_SAFETY), the escape-room puzzle API
+# (HQ_PUZZLE) and the HTTP OTA transport (HQ_OTA_HTTP). The diagnostic CLI
+# (HQ_CMD) is disabled as well, and the integration choice keeps Home
+# Assistant out of the image — this product ships ThingsBoard only.
+#
+# Product policy symbols (KLC_*) are ESP-IDF Kconfig symbols declared in
+# main/Kconfig.projbuild and applied through sdkconfig.defaults*; the platform
+# configuration generator does not read Kconfig.projbuild.
+
+CONFIG_HQ_PLATFORM_POSIX=n
+CONFIG_HQ_PLATFORM_ESP=y
+
+# --- core / hal / io ------------------------------------------------------
+CONFIG_HQ_OSAL=y
+CONFIG_HQ_STORAGE=y
+CONFIG_HQ_APP_SERVICES=y
+CONFIG_HQ_HAL=y
+CONFIG_HQ_INPUT=y
+
+# --- domain and tools the product does not ship ---------------------------
+# CONFIG_HQ_SAFETY is not set
+# CONFIG_HQ_PUZZLE is not set
+# CONFIG_HQ_CMD is not set
+
+# --- connectivity ---------------------------------------------------------
+CONFIG_HQ_WIFI=y
+CONFIG_HQ_MONGOOSE=y
+CONFIG_HQ_NET=y
+CONFIG_HQ_NET_WIFI=y
+CONFIG_HQ_MQTT=y
+CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y
+# CONFIG_HQ_OTA_HTTP is not set
+
+# --- Wi-Fi provisioning (HTTP portal + captive DNS) -----------------------
+CONFIG_HQ_WIFI_PROVISIONING=y
+CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK=y
+CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS=2
+CONFIG_HQ_WIFI_PROVISIONING_HTTP_URL="http://0.0.0.0:80"
+CONFIG_HQ_WIFI_PROVISIONING_DNS_URL="udp://0.0.0.0:53"
+CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS=2000
+
+# --- integration ----------------------------------------------------------
+CONFIG_HQ_INTEGRATION_THINGSBOARD=y
+CONFIG_HQ_THINGSBOARD=y
+
+# --- lifecycle gates (product profile) ------------------------------------
+CONFIG_HQ_APP_GATE_NETWORK=y
+CONFIG_HQ_APP_GATE_PROVISIONING=y
+CONFIG_HQ_APP_GATE_TLS=y
+CONFIG_HQ_APP_GATE_SYNC=y
+# CONFIG_HQ_APP_GATE_HEARTBEAT is not set
+
+# --- platform knobs -------------------------------------------------------
+CONFIG_OSAL_LOG_LEVEL=0
+CONFIG_MONGOOSE_LOG_LEVEL=2
+CONFIG_LITTLEFS_MALLOC_STRATEGY_DEFAULT=y
+
+# --- ESP-IDF symbol: recorded here, applied by sdkconfig.defaults --------
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

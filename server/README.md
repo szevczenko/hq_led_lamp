@@ -345,8 +345,9 @@ python3 server/scripts/check_endpoints.py --wait 600 # poll until ready
 
 - `PKI.md` — development CA profile/workflow and the production CA custody
   and renewal procedures (no production material generated here).
-- `../KITCHEN_LED_CONTROLLER_PRODUCTION_PLAN.md` — section 9 (TLS/LAN plan),
-  section 16.1 (REST functional tests).
+- `../docs/PRODUCTION_SECURITY.md` — production key and image ownership,
+  device provisioning and the fuse-sequence release gate for the deployment
+  described here.
 - `../components/mqtt_cfg/README.md` — firmware broker/TLS configuration
   (`ca_path: /cert/ca.crt`, `skip_verify: false`).
 - `../scripts/thingsboard/README.md` — test-device provisioning and the

@@ -5,12 +5,13 @@
  *
  * Runs the production components/mqtt_cfg code against:
  *   - the REAL POSIX OSAL filesystem backend on a temporary LittleFS
- *     volume (platform/hq_platform/src/osal/posix + vendored littlefs),
- *     so /config/mqtt.json and the /cert certificate files are really
- *     read through the logical OSAL paths the mount resolves,
- *   - the REAL mqtt_config codec (platform src/mongoose/mqtt_config.c),
- *     so the verified-TLS values mqtt_cfg pushes into the Mongoose
- *     transport are asserted through the actual configuration module,
+ *     volume (platform/hq_platform/src/core/hq_osal/posix + vendored
+ *     littlefs), so /config/mqtt.json and the /cert certificate files are
+ *     really read through the logical OSAL paths the mount resolves,
+ *   - the REAL mqtt_config codec
+ *     (platform/hq_platform/src/connectivity/hq_mqtt/mqtt_config.c), so the
+ *     verified-TLS values mqtt_cfg pushes into the Mongoose transport are
+ *     asserted through the actual configuration module,
  *   - a test-only mqtt_app double (mqtt_app_mock.c) and a lamp-control
  *     double (lamp_control_mock.c) for the deterministic fail-off checks.
  *
@@ -1142,6 +1143,685 @@ static void test_generic_save_rejects_mutated_client_id(void)
 }
 
 /* --------------------------------------------------------------------- */
+/* External verified-session bridge (D8 / TASK-504B)                      */
+/* --------------------------------------------------------------------- */
+
+/**
+ * Apply the exported parameters exactly the way the platform integration does
+ * (hq_integration_init() -> configure_transport() ->
+ * mqtt_config_apply_verified()) and then report the session as connected.
+ *
+ * This helper is the only place a test touches the transport: the component
+ * under test must never call mqtt_config_apply_verified() or mqtt_app_init()
+ * on the bridge path, which the tests assert through
+ * mqtt_app_mock_init_calls().
+ */
+static bool platform_applies_exported_parameters(
+    const mqtt_cfg_integration_params_t *params, const char *client_id)
+{
+    mqtt_verified_config_t verified = { 0 };
+
+    verified.address = params->endpoint;
+    verified.client_id = client_id;
+    verified.username = client_id;
+    verified.password = "";
+    verified.ca_path = params->ca_path;
+    verified.client_cert_path =
+        params->client_cert_path[0] != '\0' ? params->client_cert_path : NULL;
+    verified.client_key_path =
+        params->client_key_path[0] != '\0' ? params->client_key_path : NULL;
+
+    if (mqtt_config_apply_verified(&verified) != MQTT_VERIFIED_CONFIG_OK)
+    {
+        return false;
+    }
+    mqtt_app_mock_set_connected(true);
+    return true;
+}
+
+/** @brief Export the development document and start the platform session. */
+static void export_and_start_platform_session(
+    mqtt_cfg_integration_params_t *params)
+{
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(write_doc(DEV_MQTT_V1));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(params));
+    TEST_ASSERT_TRUE_MESSAGE(
+        platform_applies_exported_parameters(params, "klc-kitchen-01"),
+        "platform applies the exported parameters");
+}
+
+static void test_export_valid_parameters(void)
+{
+    mqtt_cfg_integration_params_t params;
+    mqtt_cfg_t cfg;
+    char url[64];
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(write_doc(DEV_MQTT_V1));
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(&params));
+
+    /* The endpoint and the logical /cert paths, bounded and terminated. */
+    TEST_ASSERT_EQUAL_STRING("mqtts://thingsboard.home.arpa:8883",
+                             params.endpoint);
+    TEST_ASSERT_EQUAL_STRING("/cert/ca.crt", params.ca_path);
+    TEST_ASSERT_EQUAL_STRING("", params.client_cert_path);
+    TEST_ASSERT_EQUAL_STRING("", params.client_key_path);
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_force_inactive_calls());
+
+    /* The endpoint is the value mqtt_cfg_get_server_url() reports for the same
+     * document through the local apply path. */
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK, mqtt_cfg_load(&cfg));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK, mqtt_cfg_apply(&cfg));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_server_url(url, sizeof(url)));
+    TEST_ASSERT_EQUAL_STRING(url, params.endpoint);
+}
+
+static void test_export_never_touches_transport(void)
+{
+    mqtt_cfg_integration_params_t params;
+    char address_before[MQTT_CONFIG_STR_SIZE];
+    char client_id_before[MQTT_CONFIG_STR_SIZE];
+    bool ssl_before = false;
+    bool skip_verify_before = false;
+    bool ssl_after = true;
+    bool skip_verify_after = true;
+    mqtt_cert_source_t source_before = MQTT_CERT_SOURCE_NONE;
+    mqtt_cert_source_t source_after = MQTT_CERT_SOURCE_LAST;
+    const char *value = NULL;
+    unsigned init_before;
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(write_doc(DEV_MQTT_V1));
+
+    /* Snapshot the transport configuration exactly as it is. */
+    TEST_ASSERT_TRUE(mqtt_config_get_bool(&ssl_before,
+                                          MQTT_CONFIG_VALUE_SSL));
+    TEST_ASSERT_TRUE(mqtt_config_get_bool(&skip_verify_before,
+                                          MQTT_CONFIG_VALUE_SKIP_VERIFY));
+    TEST_ASSERT_TRUE(mqtt_config_get_cert_source(&source_before, &value,
+                                                 MQTT_CONFIG_VALUE_CERT));
+    TEST_ASSERT_NOT_NULL(mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS));
+    strncpy(address_before,
+            mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS),
+            sizeof(address_before) - 1u);
+    address_before[sizeof(address_before) - 1u] = '\0';
+    strncpy(client_id_before,
+            mqtt_config_get_string(MQTT_CONFIG_VALUE_CLIENT_ID),
+            sizeof(client_id_before) - 1u);
+    client_id_before[sizeof(client_id_before) - 1u] = '\0';
+    init_before = mqtt_app_mock_init_calls();
+    (void)lamp_mock_reset();
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(&params));
+
+    /* The export configured nothing: every mqtt_config value, the verified
+     * snapshot state and the transport are exactly as they were. */
+    TEST_ASSERT_TRUE(mqtt_config_get_bool(&ssl_after, MQTT_CONFIG_VALUE_SSL));
+    TEST_ASSERT_EQUAL_INT((int)ssl_before, (int)ssl_after);
+    TEST_ASSERT_TRUE(mqtt_config_get_bool(&skip_verify_after,
+                                          MQTT_CONFIG_VALUE_SKIP_VERIFY));
+    TEST_ASSERT_EQUAL_INT((int)skip_verify_before, (int)skip_verify_after);
+    TEST_ASSERT_TRUE(mqtt_config_get_cert_source(&source_after, &value,
+                                                 MQTT_CONFIG_VALUE_CERT));
+    TEST_ASSERT_EQUAL_INT((int)source_before, (int)source_after);
+    TEST_ASSERT_EQUAL_STRING(address_before,
+                             mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS));
+    TEST_ASSERT_EQUAL_STRING(client_id_before,
+                             mqtt_config_get_string(
+                                 MQTT_CONFIG_VALUE_CLIENT_ID));
+    TEST_ASSERT_EQUAL_UINT(init_before, mqtt_app_mock_init_calls());
+    TEST_ASSERT_FALSE(mqtt_app_mock_is_connected());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_force_inactive_calls());
+    /* No verified snapshot was created by the export. */
+    TEST_ASSERT_FALSE(mqtt_config_verified_is_current());
+}
+
+static void test_export_mtls_paths(void)
+{
+    const char *mtls_doc =
+        "{\"schema_version\":1,\"hostname\":\"home-assistance.local\","
+        "\"port\":8884,\"tls_mode\":\"mqtts\","
+        "\"ca_path\":\"/cert/ca.crt\","
+        "\"client_cert_path\":\"/cert/device.crt\","
+        "\"client_key_path\":\"/cert/device.key\","
+        "\"client_id\":\"klc-kitchen-01\",\"auth_mode\":\"mtls\"}";
+    mqtt_cfg_integration_params_t params;
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("client.crt"),
+                                   "/cert/device.crt"));
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("client.key"),
+                                   "/cert/device.key"));
+    TEST_ASSERT_TRUE(write_doc(mtls_doc));
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(&params));
+    TEST_ASSERT_EQUAL_STRING("mqtts://home-assistance.local:8884",
+                             params.endpoint);
+    TEST_ASSERT_EQUAL_STRING("/cert/ca.crt", params.ca_path);
+    TEST_ASSERT_EQUAL_STRING("/cert/device.crt", params.client_cert_path);
+    TEST_ASSERT_EQUAL_STRING("/cert/device.key", params.client_key_path);
+}
+
+static void test_export_rejects_same_invalid_documents_as_load(void)
+{
+    /* Every document mqtt_cfg_load() rejects is rejected by the export with the
+     * same status, and the rejected export authorizes nothing. */
+    static const struct {
+        const char *doc;
+        mqtt_cfg_status_t expected;
+    } cases[] = {
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtt\","
+          "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\"}", MQTT_CFG_ERR_PLAINTEXT },
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\",\"skip_verify\":true}",
+          MQTT_CFG_ERR_SKIP_VERIFY },
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\",\"skip_verify\":\"yes\"}",
+          MQTT_CFG_ERR_MALFORMED },
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\"}", MQTT_CFG_ERR_CA_PATH },
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/etc/ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\"}", MQTT_CFG_ERR_CA_PATH },
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/littlefs/cert/ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\"}", MQTT_CFG_ERR_CA_PATH },
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/cert/../ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\"}", MQTT_CFG_ERR_CA_PATH },
+        { "{\"schema_version\":1,\"hostname\":\"192.0.2.10\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\"}", MQTT_CFG_ERR_HOSTNAME },
+        { "{\"schema_version\":1,\"hostname\":\"\",\"port\":8883,"
+          "\"tls_mode\":\"mqtts\",\"ca_path\":\"/cert/ca.crt\","
+          "\"client_id\":\"c1\",\"auth_mode\":\"access_token\"}",
+          MQTT_CFG_ERR_HOSTNAME },
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":0,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\"}", MQTT_CFG_ERR_BOUNDS },
+        { "{\"schema_version\":2,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\"}", MQTT_CFG_ERR_UNKNOWN_SCHEMA },
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"mtls\"}", MQTT_CFG_ERR_CERT_PATH },
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+          "\"client_cert_path\":\"/tmp/device.crt\","
+          "\"client_key_path\":\"/cert/device.key\","
+          "\"auth_mode\":\"mtls\"}", MQTT_CFG_ERR_CERT_PATH },
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\",\"unknown_member\":1}",
+          MQTT_CFG_ERR_MALFORMED },
+        { "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+          "\"port\":8883,\"tls_mode\":\"mqtts\","
+          "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+          "\"auth_mode\":\"access_token\",\"hostname\":\"dup\"}",
+          MQTT_CFG_ERR_MALFORMED },
+        { "not json at all", MQTT_CFG_ERR_MALFORMED },
+    };
+    const size_t count = sizeof(cases) / sizeof(cases[0]);
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+
+    for (size_t i = 0u; i < count; ++i)
+    {
+        mqtt_cfg_integration_params_t params;
+        mqtt_cfg_t cfg;
+        mqtt_cfg_status_t via_load;
+        mqtt_cfg_status_t via_export;
+
+        TEST_ASSERT_TRUE(write_doc(cases[i].doc));
+        memset(&cfg, 0, sizeof(cfg));
+        via_load = mqtt_cfg_load(&cfg);
+        via_export = mqtt_cfg_get_integration_params(&params);
+        TEST_ASSERT_EQUAL_INT((int)cases[i].expected, (int)via_load);
+        TEST_ASSERT_EQUAL_INT((int)via_load, (int)via_export);
+
+        /* A rejected export never authorizes the lamp, even with a connected
+         * verified transport. */
+        mqtt_app_mock_set_connected(true);
+        TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                              mqtt_cfg_release_for_external_session());
+        TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+        mqtt_app_mock_set_connected(false);
+    }
+}
+
+static void test_export_missing_document_and_null_argument(void)
+{
+    mqtt_cfg_integration_params_t params;
+
+    /* Missing document: same status as mqtt_cfg_load(), fail-off, no export. */
+    (void)lamp_mock_reset();
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_FOUND,
+                          mqtt_cfg_get_integration_params(&params));
+    TEST_ASSERT_TRUE(lamp_mock_force_inactive_calls() > 0u);
+
+    /* NULL output argument: rejected and fail-off, exactly like load(NULL). */
+    (void)lamp_mock_reset();
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_INVALID_ARGUMENT,
+                          mqtt_cfg_get_integration_params(NULL));
+    TEST_ASSERT_TRUE(lamp_mock_force_inactive_calls() > 0u);
+    mqtt_app_mock_set_connected(true);
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+    mqtt_app_mock_set_connected(false);
+}
+
+static void test_export_failure_clears_a_previous_export(void)
+{
+    /* A good export, then a bad document: the rejected export must drop the
+     * previously recorded parameter set, so the bridge cannot keep authorizing
+     * the lamp against parameters that no longer match the stored document. */
+    mqtt_cfg_integration_params_t params;
+    mqtt_verified_config_t verified = { 0 };
+
+    export_and_start_platform_session(&params);
+
+    TEST_ASSERT_TRUE(write_raw(
+        MQTT_CFG_FILE_PATH,
+        "{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+        "\"port\":8883,\"tls_mode\":\"mqtts\","
+        "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+        "\"auth_mode\":\"access_token\",\"skip_verify\":true}",
+        strlen("{\"schema_version\":1,\"hostname\":\"thingsboard.home.arpa\","
+               "\"port\":8883,\"tls_mode\":\"mqtts\","
+               "\"ca_path\":\"/cert/ca.crt\",\"client_id\":\"c1\","
+               "\"auth_mode\":\"access_token\",\"skip_verify\":true}")));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_SKIP_VERIFY,
+                          mqtt_cfg_get_integration_params(&params));
+    TEST_ASSERT_TRUE(lamp_mock_force_inactive_calls() > 0u);
+
+    /* Restore a healthy verified session of exactly the old parameters (the
+     * rejected export closed the snapshot, so it is reinstalled here): the
+     * release must still be refused, because the export is gone. */
+    verified.address = "mqtts://thingsboard.home.arpa:8883";
+    verified.client_id = "klc-kitchen-01";
+    verified.username = "klc-kitchen-01";
+    verified.password = "";
+    verified.ca_path = "/cert/ca.crt";
+    TEST_ASSERT_EQUAL_INT(MQTT_VERIFIED_CONFIG_OK,
+                          mqtt_config_apply_verified(&verified));
+    mqtt_app_mock_set_connected(true);
+    TEST_ASSERT_TRUE(mqtt_config_verified_is_current());
+    (void)lamp_mock_reset();
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+}
+
+static void test_release_refused_before_export(void)
+{
+    /* No export in this boot, yet the platform runs a fully verified connected
+     * session: the release must still refuse. */
+    mqtt_verified_config_t verified = { 0 };
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    verified.address = "mqtts://thingsboard.home.arpa:8883";
+    verified.client_id = "klc-kitchen-01";
+    verified.username = "klc-kitchen-01";
+    verified.password = "";
+    verified.ca_path = "/cert/ca.crt";
+    TEST_ASSERT_EQUAL_INT(MQTT_VERIFIED_CONFIG_OK,
+                          mqtt_config_apply_verified(&verified));
+    mqtt_app_mock_set_connected(true);
+    TEST_ASSERT_TRUE(mqtt_config_verified_is_current());
+    (void)lamp_mock_reset();
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_force_inactive_calls());
+}
+
+static void test_release_refused_while_disconnected(void)
+{
+    /* Exported and applied as verified TLS, but the transport reports no
+     * session: the barrier stays latched. */
+    mqtt_cfg_integration_params_t params;
+    mqtt_verified_config_t verified = { 0 };
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(write_doc(DEV_MQTT_V1));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(&params));
+
+    verified.address = params.endpoint;
+    verified.client_id = "klc-kitchen-01";
+    verified.username = "klc-kitchen-01";
+    verified.password = "";
+    verified.ca_path = params.ca_path;
+    TEST_ASSERT_EQUAL_INT(MQTT_VERIFIED_CONFIG_OK,
+                          mqtt_config_apply_verified(&verified));
+    mqtt_app_mock_set_connected(false);
+    TEST_ASSERT_TRUE(mqtt_config_verified_is_current());
+    (void)lamp_mock_reset();
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+}
+
+static void test_release_refused_with_unverified_snapshot(void)
+{
+    mqtt_cfg_integration_params_t params;
+    bool ssl = true;
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(write_doc(DEV_MQTT_V1));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(&params));
+
+    /* A connected transport without any verified snapshot (the default
+     * plaintext mqtt_config state) authorizes nothing. */
+    mqtt_app_mock_set_connected(true);
+    TEST_ASSERT_FALSE(mqtt_config_verified_is_current());
+    (void)lamp_mock_reset();
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+
+    /* Flipping SSL by hand is not a verified apply either. */
+    TEST_ASSERT_TRUE(mqtt_config_set_bool(true, MQTT_CONFIG_VALUE_SSL));
+    TEST_ASSERT_TRUE(mqtt_config_get_bool(&ssl, MQTT_CONFIG_VALUE_SSL));
+    TEST_ASSERT_TRUE(ssl);
+    TEST_ASSERT_FALSE(mqtt_config_verified_is_current());
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+}
+
+static void test_release_refused_for_a_different_endpoint(void)
+{
+    /* A verified session of a DIFFERENT document (another owner's apply, or a
+     * document changed between export and session start) never authorizes the
+     * lamp. */
+    mqtt_cfg_integration_params_t params;
+    mqtt_verified_config_t other = { 0 };
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(write_doc(DEV_MQTT_V1));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(&params));
+
+    other.address = "mqtts://elsewhere.example:8883";
+    other.client_id = "klc-kitchen-01";
+    other.username = "klc-kitchen-01";
+    other.password = "";
+    other.ca_path = "/cert/ca.crt";
+    TEST_ASSERT_EQUAL_INT(MQTT_VERIFIED_CONFIG_OK,
+                          mqtt_config_apply_verified(&other));
+    mqtt_app_mock_set_connected(true);
+    TEST_ASSERT_TRUE(mqtt_config_verified_is_current());
+    (void)lamp_mock_reset();
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+}
+
+static void test_release_refused_for_a_different_ca_path(void)
+{
+    /* Same endpoint, different trust anchor: verified, but not the session the
+     * exported parameters describe. */
+    mqtt_cfg_integration_params_t params;
+    mqtt_verified_config_t other = { 0 };
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/other.crt"));
+    TEST_ASSERT_TRUE(write_doc(DEV_MQTT_V1));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(&params));
+
+    other.address = "mqtts://thingsboard.home.arpa:8883";
+    other.client_id = "klc-kitchen-01";
+    other.username = "klc-kitchen-01";
+    other.password = "";
+    other.ca_path = "/cert/other.crt";
+    TEST_ASSERT_EQUAL_INT(MQTT_VERIFIED_CONFIG_OK,
+                          mqtt_config_apply_verified(&other));
+    mqtt_app_mock_set_connected(true);
+    TEST_ASSERT_TRUE(mqtt_config_verified_is_current());
+    (void)lamp_mock_reset();
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+}
+
+static void test_release_refused_for_leftover_mtls_identity(void)
+{
+    /* The document carries no client material, but the transport still holds an
+     * mTLS identity from an earlier session: not the exported parameters. */
+    mqtt_cfg_integration_params_t params;
+    mqtt_verified_config_t other = { 0 };
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("client.crt"),
+                                   "/cert/device.crt"));
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("client.key"),
+                                   "/cert/device.key"));
+    TEST_ASSERT_TRUE(write_doc(DEV_MQTT_V1));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(&params));
+    TEST_ASSERT_EQUAL_STRING("", params.client_cert_path);
+
+    other.address = params.endpoint;
+    other.client_id = "klc-kitchen-01";
+    other.username = "klc-kitchen-01";
+    other.password = "";
+    other.ca_path = params.ca_path;
+    other.client_cert_path = "/cert/device.crt";
+    other.client_key_path = "/cert/device.key";
+    TEST_ASSERT_EQUAL_INT(MQTT_VERIFIED_CONFIG_OK,
+                          mqtt_config_apply_verified(&other));
+    mqtt_app_mock_set_connected(true);
+    TEST_ASSERT_TRUE(mqtt_config_verified_is_current());
+    (void)lamp_mock_reset();
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+}
+
+static void test_release_lifts_barrier_for_verified_session(void)
+{
+    mqtt_cfg_integration_params_t params;
+
+    export_and_start_platform_session(&params);
+    (void)lamp_mock_reset();
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_release_for_external_session());
+    /* Exactly one release: the bridge starts no transport of its own. */
+    TEST_ASSERT_EQUAL_UINT(1u, lamp_mock_release_calls());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_force_inactive_calls());
+    TEST_ASSERT_EQUAL_UINT(0u, mqtt_app_mock_init_calls());
+    TEST_ASSERT_TRUE(mqtt_app_mock_is_connected());
+    /* The verified snapshot is untouched by the bridge. */
+    TEST_ASSERT_TRUE(mqtt_config_verified_is_current());
+    TEST_ASSERT_EQUAL_STRING(
+        "mqtts://thingsboard.home.arpa:8883",
+        mqtt_config_get_string(MQTT_CONFIG_VALUE_ADDRESS));
+}
+
+static void test_release_is_idempotent_for_one_session(void)
+{
+    mqtt_cfg_integration_params_t params;
+
+    export_and_start_platform_session(&params);
+    (void)lamp_mock_reset();
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_release_for_external_session());
+    /* Both calls observed a connected verified session; the lamp release is a
+     * no-op once the barrier is already lifted, so no fail-off is needed. */
+    TEST_ASSERT_EQUAL_UINT(2u, lamp_mock_release_calls());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_force_inactive_calls());
+}
+
+static void test_release_failure_is_reported(void)
+{
+    mqtt_cfg_integration_params_t params;
+
+    export_and_start_platform_session(&params);
+    (void)lamp_mock_reset();
+    lamp_mock_set_release_result(LAMP_ERR_INTERNAL);
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_APPLY,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(1u, lamp_mock_release_calls());
+}
+
+static void test_release_refused_after_session_loss_and_lifts_again(void)
+{
+    mqtt_cfg_integration_params_t params;
+
+    export_and_start_platform_session(&params);
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_release_for_external_session());
+
+    /* Session lost: the barrier is latched again by the fail-off, and a release
+     * without a connected session does nothing. */
+    mqtt_app_mock_set_connected(false);
+    (void)lamp_mock_reset();
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+
+    /* Session back on the same verified parameters: the release works again. */
+    mqtt_app_mock_set_connected(true);
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(1u, lamp_mock_release_calls());
+}
+
+static void test_export_does_not_open_the_local_connect_gate(void)
+{
+    /* The bridge is not a shortcut into mqtt_cfg_connect(): exporting never
+     * sets the verified-apply latch, so the ThingsBoard-profile connect path
+     * still refuses to start the transport. */
+    mqtt_cfg_integration_params_t params;
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(write_doc(DEV_MQTT_V1));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(&params));
+    (void)lamp_mock_reset();
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED, mqtt_cfg_connect(0u));
+    TEST_ASSERT_EQUAL_UINT(0u, mqtt_app_mock_init_calls());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+    TEST_ASSERT_TRUE(lamp_mock_force_inactive_calls() > 0u);
+}
+
+static void test_export_keeps_the_local_connect_path_unchanged(void)
+{
+    /* The existing mqtt_cfg_connect() behavior is unchanged by the bridge: an
+     * exported and then locally applied document connects, starts the transport
+     * and releases the barrier exactly once through the historical path. */
+    mqtt_cfg_integration_params_t params;
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(write_doc(DEV_MQTT_V1));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(&params));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK, mqtt_cfg_load_and_apply());
+    (void)lamp_mock_reset();
+
+    mqtt_app_mock_simulate_connect();
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK, mqtt_cfg_connect(0u));
+    TEST_ASSERT_EQUAL_UINT(1u, lamp_mock_release_calls());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_force_inactive_calls());
+    TEST_ASSERT_TRUE(mqtt_app_mock_init_calls() > 0u);
+}
+
+static void test_local_apply_invalidates_the_export(void)
+{
+    /* Taking the transport over locally (mqtt_cfg_apply) replaces the external
+     * owner, so the exported parameter set must not survive it. */
+    mqtt_cfg_integration_params_t params;
+    mqtt_cfg_t cfg;
+
+    export_and_start_platform_session(&params);
+
+    memset(&cfg, 0, sizeof(cfg));
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_UNKNOWN_SCHEMA, mqtt_cfg_apply(&cfg));
+    (void)lamp_mock_reset();
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_ERR_NOT_APPLIED,
+                          mqtt_cfg_release_for_external_session());
+    TEST_ASSERT_EQUAL_UINT(0u, lamp_mock_release_calls());
+}
+
+static void test_exported_parameters_carry_no_secret(void)
+{
+    /* The exported parameter set carries a configuration, never a secret: no
+     * PEM block can appear in it, and the key path stays a logical file name. */
+    const char *mtls_doc =
+        "{\"schema_version\":1,\"hostname\":\"home-assistance.local\","
+        "\"port\":8884,\"tls_mode\":\"mqtts\","
+        "\"ca_path\":\"/cert/ca.crt\","
+        "\"client_cert_path\":\"/cert/device.crt\","
+        "\"client_key_path\":\"/cert/device.key\","
+        "\"client_id\":\"klc-kitchen-01\",\"auth_mode\":\"mtls\"}";
+    mqtt_cfg_integration_params_t params;
+
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("ca.crt"), "/cert/ca.crt"));
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("client.crt"),
+                                   "/cert/device.crt"));
+    TEST_ASSERT_TRUE(provision_pem(host_pem_path("client.key"),
+                                   "/cert/device.key"));
+    TEST_ASSERT_TRUE(write_doc(mtls_doc));
+
+    TEST_ASSERT_EQUAL_INT(MQTT_CFG_OK,
+                          mqtt_cfg_get_integration_params(&params));
+
+    TEST_ASSERT_TRUE(strstr(params.endpoint, "BEGIN") == NULL);
+    TEST_ASSERT_TRUE(strstr(params.endpoint, "PRIVATE") == NULL);
+    TEST_ASSERT_TRUE(strstr(params.ca_path, "BEGIN") == NULL);
+    TEST_ASSERT_TRUE(strstr(params.ca_path, "PRIVATE") == NULL);
+    TEST_ASSERT_TRUE(strstr(params.client_cert_path, "BEGIN") == NULL);
+    TEST_ASSERT_TRUE(strstr(params.client_cert_path, "PRIVATE") == NULL);
+    TEST_ASSERT_TRUE(strstr(params.client_key_path, "BEGIN") == NULL);
+    TEST_ASSERT_TRUE(strstr(params.client_key_path, "PRIVATE") == NULL);
+    /* Every exported string stays inside its documented bound. */
+    TEST_ASSERT_TRUE(strlen(params.endpoint) <= MQTT_CFG_ENDPOINT_MAX_LEN);
+    TEST_ASSERT_TRUE(strlen(params.ca_path) <= MQTT_CFG_PATH_MAX_LEN);
+    TEST_ASSERT_TRUE(strlen(params.client_cert_path) <= MQTT_CFG_PATH_MAX_LEN);
+    TEST_ASSERT_TRUE(strlen(params.client_key_path) <= MQTT_CFG_PATH_MAX_LEN);
+}
+
+/* --------------------------------------------------------------------- */
 /* Runner                                                                 */
 /* --------------------------------------------------------------------- */
 
@@ -1187,6 +1867,28 @@ int main(void)
     RUN_TEST(test_generic_save_accepts_verified_values);
     RUN_TEST(test_generic_save_path_cannot_bypass_verified_gate);
     RUN_TEST(test_generic_save_rejects_mutated_client_id);
+
+    /* External verified-session bridge (D8 / TASK-504B). */
+    RUN_TEST(test_export_valid_parameters);
+    RUN_TEST(test_export_never_touches_transport);
+    RUN_TEST(test_export_mtls_paths);
+    RUN_TEST(test_export_rejects_same_invalid_documents_as_load);
+    RUN_TEST(test_export_missing_document_and_null_argument);
+    RUN_TEST(test_export_failure_clears_a_previous_export);
+    RUN_TEST(test_release_refused_before_export);
+    RUN_TEST(test_release_refused_while_disconnected);
+    RUN_TEST(test_release_refused_with_unverified_snapshot);
+    RUN_TEST(test_release_refused_for_a_different_endpoint);
+    RUN_TEST(test_release_refused_for_a_different_ca_path);
+    RUN_TEST(test_release_refused_for_leftover_mtls_identity);
+    RUN_TEST(test_release_lifts_barrier_for_verified_session);
+    RUN_TEST(test_release_is_idempotent_for_one_session);
+    RUN_TEST(test_release_failure_is_reported);
+    RUN_TEST(test_release_refused_after_session_loss_and_lifts_again);
+    RUN_TEST(test_export_does_not_open_the_local_connect_gate);
+    RUN_TEST(test_export_keeps_the_local_connect_path_unchanged);
+    RUN_TEST(test_local_apply_invalidates_the_export);
+    RUN_TEST(test_exported_parameters_carry_no_secret);
 
     return UNITY_END();
 }

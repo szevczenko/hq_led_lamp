@@ -23,7 +23,7 @@ Hardware-independent LED lamp state policy for the Kitchen LED Controller.
 ## How it stays hardware-independent
 
 `lamp_control.c` calls only the portable HAL PWM API (`hal_pwm.h` /
-`hal_types.h` from `platform/hq_platform/src/hal/include`). There is no
+`hal_types.h` from `platform/hq_platform/src/hal/hq_hal/include`). There is no
 ESP-IDF, LEDC or GPIO code in this component; the ESP-IDF LEDC backend is
 provided by the `hq_hal` component at the platform layer.
 

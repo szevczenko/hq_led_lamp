@@ -29,12 +29,12 @@ cmake_minimum_required(VERSION 3.16)
 project(hq_led_lamp_app_config_tests LANGUAGES C)
 
 set(APP_CONFIG_DIR   ${CMAKE_CURRENT_LIST_DIR}/../../components/app_config)
-set(OSAL_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/osal)
+set(OSAL_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/core/hq_osal)
 set(OSAL_INCLUDE_DIR ${OSAL_DIR}/include)
 set(OSAL_IMPL_DIR    ${OSAL_DIR}/posix)
 set(LITTLEFS_DIR     ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/third_party/littlefs)
 set(CJSON_DIR        ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/third_party/cJSON)
-set(APP_SERVICES_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hq_app_services)
+set(APP_SERVICES_DIR ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/core/hq_app_services)
 set(UNITY_DIR        ${CMAKE_CURRENT_LIST_DIR}/../lamp_control/unity)
 
 add_executable(app_config_tests

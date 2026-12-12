@@ -8,7 +8,7 @@
  * -----
  * This component owns the two product-owned documents
  *
- *     /config/device.json         identity (TASK-108 schema v1)
+ *     /config/device.json         device document (schema v2)
  *     /config/manufacturing.json  manufacturing state + credential mode
  *
  * It provides bounded schemas, atomic replacement, last-known-good
@@ -82,11 +82,21 @@
  * -----------------
  * Every product-owned document carries an integral `schema_version`.
  * - missing -> APP_CONFIG_ERR_MALFORMED,
- * - greater than the current version -> APP_CONFIG_ERR_UNKNOWN_SCHEMA,
- * - smaller than the current version -> passed to the migration handler
- *   registered with app_config_register_migration_handler(); without a
- *   handler APP_CONFIG_ERR_MIGRATION is reported.  app_config_migrate_
- *   stored() is the explicit on-storage migration entry point.
+ * - greater than the current version of its kind ->
+ *   APP_CONFIG_ERR_UNKNOWN_SCHEMA,
+ * - smaller than the current version of its kind -> passed to the migration
+ *   handler registered with app_config_register_migration_handler();
+ *   without a handler APP_CONFIG_ERR_MIGRATION is reported.
+ *   app_config_migrate_stored() is the explicit on-storage migration entry
+ *   point.
+ *
+ * /config/device.json is at #APP_CONFIG_SCHEMA_VERSION (2) and
+ * /config/manufacturing.json at #APP_CONFIG_MANUFACTURING_SCHEMA_VERSION
+ * (1).  No stored schema is migrated any more: the oldest supported device
+ * schema equals the current one (#APP_CONFIG_OLDEST_SCHEMA_VERSION), so a
+ * schema-1 device document is rejected with APP_CONFIG_ERR_MIGRATION and
+ * left untouched on storage.  The generic migration hook stays in place for
+ * a future schema bump.
  *
  * Security
  * --------
@@ -119,11 +129,20 @@ extern "C" {
 /* Schema version and bounds                                              */
 /* --------------------------------------------------------------------- */
 
-/** @brief Current product configuration schema version. */
-#define APP_CONFIG_SCHEMA_VERSION 1U
+/** @brief Current schema version of /config/device.json. */
+#define APP_CONFIG_SCHEMA_VERSION 2U
 
-/** @brief Oldest schema version accepted through the migration hook. */
-#define APP_CONFIG_OLDEST_SCHEMA_VERSION 0U
+/** @brief Oldest schema version accepted through the migration hook.
+ *
+ * Equal to #APP_CONFIG_SCHEMA_VERSION: no stored device document is
+ * migrated any more, so a schema-1 document is rejected with
+ * #APP_CONFIG_ERR_MIGRATION instead of being reinterpreted.
+ */
+#define APP_CONFIG_OLDEST_SCHEMA_VERSION 2U
+
+/** @brief Current (and oldest) schema version of
+ *         /config/manufacturing.json. */
+#define APP_CONFIG_MANUFACTURING_SCHEMA_VERSION 1U
 
 /** @brief Maximum on-storage document size in bytes (file bound). */
 #define APP_CONFIG_MAX_FILE_BYTES 2048U
@@ -137,8 +156,8 @@ extern "C" {
 /** @brief Maximum length of the serial number (excluding terminator). */
 #define APP_CONFIG_SERIAL_MAX_LEN 32U
 
-/** @brief Maximum length of the ThingsBoard device name (excl. terminator). */
-#define APP_CONFIG_THINGSBOARD_NAME_MAX_LEN 64U
+/** @brief Maximum length of the integration identifier (excl. terminator). */
+#define APP_CONFIG_INTEGRATION_ID_MAX_LEN 64U
 
 /** @brief Logical path of the device document. */
 #define APP_CONFIG_DEVICE_PATH "/config/device.json"
@@ -230,18 +249,22 @@ typedef enum app_config_credential_mode {
 } app_config_credential_mode_t;
 
 /**
- * @brief Validated device identity document (device.json schema v1).
+ * @brief Validated device document (device.json schema v2).
  *
  * All strings are NUL-terminated and bounded; the storage form is
- * `{"schema_version":1,"product":...,"hardware_revision":...,"serial":...,
- * "thingsboard_name":...}` with no additional members.
+ * `{"schema_version":2,"product":...,"hardware_revision":...,"serial":...,
+ * "integration_id":...}` with no additional members.
+ *
+ * `integration_id` is the integration-neutral device identifier: the
+ * ThingsBoard integration uses it as the device name, another integration
+ * would use it as its own identifier.
  */
 typedef struct app_config_device_doc {
     uint32_t schema_version;                                /**< Always #APP_CONFIG_SCHEMA_VERSION when stored. */
     char     product[APP_CONFIG_PRODUCT_MAX_LEN + 1U];              /**< Product name. */
     char     hardware_revision[APP_CONFIG_HARDWARE_REVISION_MAX_LEN + 1U]; /**< Hardware revision. */
     char     serial[APP_CONFIG_SERIAL_MAX_LEN + 1U];        /**< Serial number. */
-    char     thingsboard_name[APP_CONFIG_THINGSBOARD_NAME_MAX_LEN + 1U]; /**< ThingsBoard device name. */
+    char     integration_id[APP_CONFIG_INTEGRATION_ID_MAX_LEN + 1U]; /**< Integration identifier. */
 } app_config_device_doc_t;
 
 /**
@@ -251,7 +274,7 @@ typedef struct app_config_device_doc {
  * "credential_mode":...}` with no additional members and no secrets.
  */
 typedef struct app_config_manufacturing_doc {
-    uint32_t schema_version;                    /**< #APP_CONFIG_SCHEMA_VERSION when stored. */
+    uint32_t schema_version;                    /**< #APP_CONFIG_MANUFACTURING_SCHEMA_VERSION when stored. */
     app_config_mfg_state_t manufacturing_state; /**< Manufacturing state. */
     app_config_credential_mode_t credential_mode; /**< Credential mode. */
 } app_config_manufacturing_doc_t;
@@ -273,8 +296,8 @@ typedef struct app_config_manufacturing_doc {
  * @return #APP_CONFIG_OK, #APP_CONFIG_ERR_INVALID_ARGUMENT,
  *         #APP_CONFIG_ERR_BOUNDS, #APP_CONFIG_ERR_MALFORMED,
  *         #APP_CONFIG_ERR_UNKNOWN_SCHEMA or #APP_CONFIG_ERR_MIGRATION
- *         (a legacy version requires a registered handler; this call never
- *         migrates, it only accepts the current version).
+ *         (an older schema version requires a registered handler; this call
+ *         never migrates, it only accepts the current version).
  */
 app_config_status_t app_config_validate_device_json(const char *json,
                                                     app_config_device_doc_t *doc);

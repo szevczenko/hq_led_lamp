@@ -56,14 +56,15 @@
  *      cadence.
  *   7b. Wi-Fi provisioning (TASK-127) sits between the Wi-Fi gate and TLS.
  *      The platform fallback controller (TASK-131/132,
- *      CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK=y with a bounded
- *      CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS budget) owns the
+ *      CONFIG_HQ_WIFI_PROVISIONING_AUTO_FALLBACK=y with a bounded
+ *      CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS budget, both from
+ *      defconfig/kitchen_led_controller.defconfig) owns the
  *      portal policy: it opens the provisioning portal (HTTP + captive DNS
  *      on the shared Mongoose process) on its own decision — a fresh device
  *      (no saved station credential) at init, or a credentialed device
  *      whose saved credentials exhausted the CONNECT_FAILED budget — keeps
  *      the temporary AP up for the bounded success-grace interval
- *      (CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS, the single grace
+ *      (CONFIG_HQ_WIFI_PROVISIONING_SUCCESS_GRACE_MS, the single grace
  *      source of truth since TASK-131; the duplicate KLC knob was dropped)
  *      and retires it on success.  The supervisor (TASK-133) is a pure
  *      consumer of the adapter's outcome events
@@ -81,10 +82,38 @@
  *      connection: provisioning only ever hands control back to the
  *      NETWORK gate, never past it.
  *   8. The single re-enable transition for the lamp fail-off barrier is a
- *      successful verified MQTT/TLS connection (mqtt_cfg_connect(),
- *      TASK-110), consumed at the TLS gate.  A Wi-Fi connection alone, an
- *      invalid or missing identity, or any rejected broker/TLS
- *      configuration can never enable the output.
+ *      successful verified MQTT/TLS connection, consumed at the TLS gate: a
+ *      Wi-Fi connection alone, an invalid or missing identity, or any
+ *      rejected broker/TLS configuration can never enable the output.  Which
+ *      call performs it depends on which component owns the session (D8,
+ *      TASK-506A):
+ *        - ThingsBoard: mqtt_cfg_connect() (TASK-110) starts the transport
+ *          and releases the barrier inside it,
+ *        - Home Assistant: hq_integration owns the single session, so
+ *          mqtt_cfg_connect() is never called and the barrier is lifted by
+ *          the mqtt_cfg bridge, mqtt_cfg_release_for_external_session()
+ *          (TASK-504B), called by the TLS gate exactly when the integration
+ *          reports HQ_INTEGRATION_CONNECTION_READY (session up AND discovery
+ *          documents published) and BEFORE TLS_CONNECTED -> ONLINE is
+ *          declared.  A disconnect or any integration failure forces the
+ *          output inactive and sends the gate back (TLS_FAILED -> SAFE_OFF
+ *          with the bounded retry); the reconnect itself is the
+ *          integration's.
+ *      Either way the release only happens at the TLS gate: no state before
+ *      it (FILESYSTEM, CONFIGURATION, NETWORK, PROVISIONING) can energize
+ *      the lamp.
+ *   9. OTA boot confirmation (TASK-414, migration plan L5) belongs to the
+ *      OSAL.  init_ota_boot_confirm() runs osal_ota_init() once before the
+ *      state machine starts, which only READS the running slot's boot state
+ *      (PENDING_VERIFY after an update).  The confirmation itself happens in
+ *      exactly one place — the supervisor's APP_STATE_ONLINE branch, through
+ *      ota_boot_confirm_poll() ->
+ *      osal_ota_needs_confirmation() / osal_ota_confirm_running_image() —
+ *      so a gate failure, a retry loop or a safe-off park before ONLINE
+ *      leaves the image unconfirmed and the bootloader rolls it back on the
+ *      next reset (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y in every
+ *      sdkconfig.defaults profile).  ota_manager (tb_ota_manager) drives only
+ *      the ThingsBoard download/apply lifecycle and has no confirmation API.
  *
  *  ## Supervisor loop and watchdog ownership (TASK-115)
  *
@@ -120,6 +149,8 @@
 
 #include <stdbool.h>
 #include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -128,7 +159,6 @@
 
 #include "app_config.h"
 #include "app_state.h"
-#include "device_identity.h"
 #include "factory_reset.h"
 #include "hal_types.h"
 #include "lamp_control.h"
@@ -139,90 +169,97 @@
 #include "osal_dir.h"
 #include "osal_file.h"
 #include "osal_task.h"
-#include "ota_manager.h"
+#include "ota_boot_confirm.h"
 #include "sdkconfig.h"
-#include "tb_application.h"
-#include "tb_client.h"
-#include "tb_provisioning.h"
+#include "session.h"
 #include "wifi_provisioning_manager.h"
+
+/*
+ * Profile of this image (D7 / TASK-502).  The two product profiles differ in
+ * the integration, and therefore in *which* components exist in the image:
+ * the ThingsBoard profile carries the access-token identity record and the
+ * ThingsBoard OTA supervisor, the Home Assistant profile carries neither (it
+ * identifies the device by the schema-2 `device.json` `integration_id` plus its
+ * mTLS client certificate, and D3 defers OTA to a documented manual serial
+ * flash).  The supervisor therefore compiles the pieces that need those
+ * components only in the profile that has them.
+ *
+ * These are build-closure guards only: every guarded statement is the exact
+ * code the ThingsBoard profile ran before them, so that profile's boot
+ * sequence, log text and gate order are unchanged.
+ */
+#if CONFIG_HQ_INTEGRATION_THINGSBOARD
+#include "device_identity.h"
+#include "ota_manager.h"
+#define KLC_PROFILE_THINGSBOARD 1
+#else
+#define KLC_PROFILE_THINGSBOARD 0
+#endif
+
+#if defined(CONFIG_HQ_INTEGRATION_HOMEASSISTANT) && CONFIG_HQ_INTEGRATION_HOMEASSISTANT
+#define KLC_PROFILE_HOMEASSISTANT 1
+#else
+#define KLC_PROFILE_HOMEASSISTANT 0
+#endif
+
+/* HQ_APP_GATE_SYNC is the platform's desired-state-sync gate; it exists only
+ * while the integration that owns a synchronization (ThingsBoard) is built. */
+#if defined(CONFIG_HQ_APP_GATE_SYNC) && CONFIG_HQ_APP_GATE_SYNC
+#define KLC_PLATFORM_SYNC_GATE 1
+#else
+#define KLC_PLATFORM_SYNC_GATE 0
+#endif
+
+/* The supervisor's SYNC arm exists only for the profile that declares the gate
+ * (TASK-506A).  Home Assistant has no desired-state synchronization - the
+ * platform disables HQ_APP_GATE_SYNC in its HA profile and the platform
+ * `smart_home_ha` example has no SYNC stage - so the HA profile goes
+ * TLS -> ONLINE with no state in between. */
+#if KLC_PROFILE_THINGSBOARD && KLC_PLATFORM_SYNC_GATE
+#define KLC_HAS_SYNC_GATE 1
+#else
+#define KLC_HAS_SYNC_GATE 0
+#endif
+
+#if KLC_PROFILE_HOMEASSISTANT && KLC_PLATFORM_SYNC_GATE
+/* Home Assistant has no desired-state synchronization, so the supervisor has
+ * no SYNC arm; a profile that enables the gate anyway would wedge there. */
+#error "CONFIG_HQ_APP_GATE_SYNC must be disabled in the Home Assistant profile"
+#endif
+
+/* Name of the integration session a failed TLS gate left without a transport.
+ * Used only in the log message, so an operator reading the serial log of the
+ * HA profile is not told about a ThingsBoard session that is not compiled in
+ * (TASK-514). */
+#if KLC_PROFILE_HOMEASSISTANT
+#define KLC_SESSION_NAME "Home Assistant"
+#else
+#define KLC_SESSION_NAME "ThingsBoard"
+#endif
 
 static const char *TAG = "klc";
 
-static tb_client_t *s_tb_client;
-static atomic_bool s_tb_connected_pending;
-static bool s_tb_needs_provisioning;
-static tb_provisioning_config_t s_provisioning_config;
 static unsigned s_auth_reject_count;
 static bool s_reprovision_backoff_active;
 static uint32_t s_reprovision_retry_at_ms;
 
-static void thingsboard_on_connected(tb_client_t *client, void *user_data)
-{
-    (void)client;
-    (void)user_data;
-    /* Synchronization performs synchronous SUBSCRIBE calls.  Defer it to
-     * the supervisor task so the Mongoose event thread can process SUBACK. */
-    atomic_store_explicit(&s_tb_connected_pending, true,
-                          memory_order_release);
-}
-
-static void thingsboard_on_disconnected(tb_client_t *client,
-                                        tb_client_disconnect_reason_t reason,
-                                        void *user_data)
-{
-    (void)reason;
-    (void)user_data;
-    atomic_store_explicit(&s_tb_connected_pending, false,
-                          memory_order_release);
-    ota_manager_on_disconnected();
-    tb_application_on_disconnected(client);
-}
-
-static void thingsboard_on_connect_failure(
-    tb_client_t *client, tb_client_connect_failure_reason_t reason,
-    void *user_data)
-{
-    (void)reason;
-    (void)user_data;
-    atomic_store_explicit(&s_tb_connected_pending, false,
-                          memory_order_release);
-    tb_application_on_disconnected(client);
-}
-
-static void service_thingsboard_connection(void)
-{
-    if (!atomic_exchange_explicit(&s_tb_connected_pending, false,
-                                  memory_order_acq_rel))
-    {
-        return;
-    }
-
-    if (s_tb_client != NULL && tb_client_is_connected(s_tb_client))
-    {
-        tb_application_on_connected(s_tb_client);
-        if (!s_tb_needs_provisioning)
-        {
-            ota_manager_on_connected(s_tb_client);
-        }
-    }
-}
-
 /* --------------------------------------------------------------------- */
-/* ThingsBoard OTA glue                                                   */
+/* OTA glue                                                               */
 /* --------------------------------------------------------------------- */
 
+#if KLC_PROFILE_THINGSBOARD
 static void ota_on_event(ota_manager_event_t event, void *ctx)
 {
     (void)ctx;
     switch (event)
     {
     case OTA_MANAGER_EVENT_STARTED:
-        tb_application_set_output_suspended(true);
+        session_set_output_suspended(true);
         (void)app_state_deliver(APP_EVENT_OTA_BEGIN, APP_OWNER_OTA);
         break;
     case OTA_MANAGER_EVENT_FAILED:
         (void)app_state_deliver(APP_EVENT_OTA_FAILED, APP_OWNER_OTA);
-        tb_application_set_output_suspended(false);
+        session_set_output_suspended(false);
         break;
     case OTA_MANAGER_EVENT_RESTARTING:
         (void)app_state_deliver(APP_EVENT_OTA_END, APP_OWNER_OTA);
@@ -251,7 +288,47 @@ static void ota_restart(void)
 {
     esp_restart();
 }
+#endif /* KLC_PROFILE_THINGSBOARD */
 
+/**
+ * @brief Online predicate handed to the OTA boot-confirmation unit.
+ *
+ * The OSAL confirms the running image only while the state machine reports
+ * ONLINE (TASK-414): no gate, retry or safe-off path can reach it, which is
+ * what keeps the bootloader rollback effective for an image that fails
+ * before ONLINE.
+ */
+static bool app_is_online(void *ctx)
+{
+    (void)ctx;
+    return app_state_current() == APP_STATE_ONLINE;
+}
+
+/**
+ * @brief Initialize the OSAL-owned OTA boot confirmation (TASK-414).
+ *
+ * Runs before the state machine starts; it reads the running slot's boot
+ * state once and confirms nothing.  The confirmation itself happens in the
+ * ONLINE state through ota_boot_confirm_poll().
+ */
+static void init_ota_boot_confirm(void)
+{
+    const ota_boot_confirm_config_t cfg = {
+        .is_online = app_is_online,
+        .retry_ms = 0u,  /* OTA_BOOT_CONFIRM_RETRY_MS_DEFAULT */
+        .now_ms = NULL,  /* OSAL monotonic clock */
+        .ctx = NULL,
+    };
+
+    if (ota_boot_confirm_init(&cfg) != OTA_BOOT_CONFIRM_OK)
+    {
+        ESP_LOGE(TAG, "OTA boot confirmation init failed; a freshly updated "
+                      "image will not be confirmed and the bootloader rolls "
+                      "back on the next reset");
+    }
+}
+
+#if KLC_PROFILE_THINGSBOARD
 static void init_ota_manager(const esp_app_desc_t *app)
 {
     const ota_manager_config_t cfg = {
@@ -273,6 +350,7 @@ static void init_ota_manager(const esp_app_desc_t *app)
         ESP_LOGE(TAG, "OTA manager init failed; firmware updates disabled");
     }
 }
+#endif /* KLC_PROFILE_THINGSBOARD */
 
 /** @brief Supervisor cadence: the watchdog feed interval. */
 #define APP_SUPERVISE_PERIOD_MS 50u
@@ -306,11 +384,6 @@ static void init_ota_manager(const esp_app_desc_t *app)
  * now-credentialed station to TLS without a reboot.
  */
 static bool s_network_bringup_done;
-
-static int thingsboard_rssi(int *dbm)
-{
-    return network_manager_get_rssi(dbm);
-}
 
 #if CONFIG_KLC_FACTORY_RESET_ENABLE
 #define FACTORY_RESET_BLINK_COUNT 3u
@@ -759,10 +832,11 @@ static bool load_product_configuration(void)
         return false;
     }
 
-    ESP_LOGI(TAG, "device.json loaded%s: product='%s' hw='%s' tb='%s'",
+    ESP_LOGI(TAG, "device.json loaded%s: product='%s' hw='%s' "
+             "integration='%s'",
              (status == APP_CONFIG_OK_RECOVERED) ? " (recovered)" : "",
              device.product, device.hardware_revision,
-             device.thingsboard_name);
+             device.integration_id);
 
     app_config_manufacturing_doc_t manufacturing;
     status = app_config_load_manufacturing(&manufacturing);
@@ -781,24 +855,7 @@ static bool load_product_configuration(void)
     return true;
 }
 
-/**
- * @brief Load and validate the broker/TLS configuration (TASK-110).
- *
- * @return true only when the broker/TLS document was accepted and applied.
- */
-static bool load_broker_tls_configuration(void)
-{
-    mqtt_cfg_status_t status = mqtt_cfg_load_and_apply();
-    if (status != MQTT_CFG_OK)
-    {
-        ESP_LOGE(TAG, "Broker/TLS configuration rejected: %d (%s)"
-                      " (output forced off, ThingsBoard blocked)",
-                 (int)status, mqtt_cfg_status_name(status));
-        return false;
-    }
-    return true;
-}
-
+#if KLC_PROFILE_THINGSBOARD
 /**
  * @brief Load the ThingsBoard access-token identity (TASK-111).
  *
@@ -819,90 +876,24 @@ static bool load_device_identity(void)
                   "ready for ThingsBoard initialization)");
     return true;
 }
-
-static bool initialize_thingsboard_client(const char *access_token,
-                                          const char *client_id,
-                                          const char *device_name)
-{
-    tb_client_config_t configured = {
-        .on_connect = thingsboard_on_connected,
-        .on_disconnect = thingsboard_on_disconnected,
-        .on_connect_failure = thingsboard_on_connect_failure,
-    };
-
-    if (mqtt_cfg_get_server_url(configured.server_url,
-                                sizeof(configured.server_url)) != MQTT_CFG_OK) {
-        ESP_LOGE(TAG, "Configured ThingsBoard server URL unavailable");
-        return false;
-    }
-    (void)snprintf(configured.access_token, sizeof(configured.access_token),
-                   "%s", access_token);
-    (void)snprintf(configured.client_id, sizeof(configured.client_id),
-                   "%s", client_id);
-    (void)snprintf(configured.device_name, sizeof(configured.device_name),
-                   "%s", device_name);
-
-    const int client_status = tb_client_init(&s_tb_client, &configured);
-    if (client_status != 0) {
-        ESP_LOGE(TAG, "ThingsBoard client initialization failed: %d",
-                 client_status);
-        return false;
-    }
-
-    const tb_application_config_t application_config = {
-        .client = s_tb_client,
-        .sync_timeout_ms = CONFIG_KLC_THINGSBOARD_SYNC_TIMEOUT_MS,
-        .rssi_dbm = thingsboard_rssi,
-        .hardware = "ESP32",
-    };
-    tb_application_status_t application_status =
-        tb_application_init(&application_config);
-    if (application_status != TB_APPLICATION_OK) {
-        ESP_LOGE(TAG, "ThingsBoard application initialization failed: %d",
-                 (int)application_status);
-        tb_client_deinit(s_tb_client);
-        s_tb_client = NULL;
-        return false;
-    }
-    return true;
-}
-
-static void destroy_thingsboard_session(void)
-{
-    if (s_tb_client == NULL) {
-        return;
-    }
-    tb_application_deinit();
-    tb_client_disconnect(s_tb_client);
-    tb_client_deinit(s_tb_client);
-    s_tb_client = NULL;
-}
+#endif /* KLC_PROFILE_THINGSBOARD */
 
 /**
- * @brief Create the ThingsBoard client for the current mode (bootstrap
- *        provisioning or validated device identity).
+ * @brief Re-arm the session with the bootstrap document (re-enrollment).
+ *
+ * @return true only when the document loaded AND the session accepted the
+ *         parameters; the caller schedules the re-provisioning otherwise.
+ *
+ * Only the ThingsBoard profile has a bootstrap document and an enrollment
+ * path (TASK-503A); the Home Assistant profile reports "not-applicable", so
+ * this helper is compiled there and reports false.
  */
-static bool create_thingsboard_session(void)
+static bool bootstrap_provisioning_available(void)
 {
-    const char *token = "provision";
-    const char *client_id = s_provisioning_config.device_name;
+    session_bootstrap_t bootstrap;
 
-    if (!s_tb_needs_provisioning &&
-        (device_identity_token(&token) != DEVICE_IDENTITY_OK ||
-         device_identity_client_id(&client_id) != DEVICE_IDENTITY_OK ||
-         token == NULL || client_id == NULL || token[0] == '\0' ||
-         client_id[0] == '\0'))
-    {
-        ESP_LOGE(TAG, "Validated ThingsBoard identity unavailable");
-        return false;
-    }
-
-    /* The server URL comes from the applied broker document. */
-    if (!load_broker_tls_configuration() ||
-        !initialize_thingsboard_client(token, client_id, client_id)) {
-        return false;
-    }
-    return true;
+    return session_bootstrap_from_document(&bootstrap) &&
+           session_begin_bootstrap(&bootstrap);
 }
 
 /**
@@ -912,6 +903,19 @@ static bool create_thingsboard_session(void)
  *         broker/TLS document and the device identity.  The state machine
  *         treats a false result as CONFIG_FAIL and parks the device in the
  *         degraded SAFE_OFF state (recovery through provisioning/reset).
+ *
+ * The bootstrap fallback order is unchanged: a validated identity loads the
+ * session from the identity documents; when the identity is rejected the
+ * profile's bootstrap provisioning document is read through
+ * session_bootstrap_from_document() (TASK-503A) and the session is armed for
+ * enrollment instead.
+ *
+ * The device identity is profile-owned (TASK-506): the ThingsBoard profile
+ * loads its access-token record (`/config/identity.json`) and falls back to
+ * the bootstrap provisioning document, while the Home Assistant profile's
+ * session reads the schema-2 `device.json` `integration_id` and the validated
+ * broker document together (its devices authenticate with an mTLS client
+ * certificate, so it has neither record nor bootstrap document).
  */
 static bool load_configuration(void)
 {
@@ -920,19 +924,17 @@ static bool load_configuration(void)
         return false;
     }
 
-    s_tb_needs_provisioning = false;
+#if KLC_PROFILE_THINGSBOARD
+    session_bootstrap_t bootstrap;
     device_identity_status_t identity_status = device_identity_load();
     if (identity_status != DEVICE_IDENTITY_OK) {
-        tb_provisioning_status_t provisioning_status =
-            tb_provisioning_load(&s_provisioning_config);
-        if (provisioning_status != TB_PROVISIONING_OK) {
+        if (!session_bootstrap_from_document(&bootstrap)) {
             ESP_LOGE(TAG, "Device identity and bootstrap provisioning are "
                           "unavailable (%s)",
-                     tb_provisioning_status_name(provisioning_status));
+                     session_bootstrap_document_status_name());
             return false;
         }
-        s_tb_needs_provisioning = true;
-        if (!create_thingsboard_session()) {
+        if (!session_begin_bootstrap(&bootstrap) || !session_load()) {
             ESP_LOGE(TAG, "Bootstrap ThingsBoard client initialization failed");
             return false;
         }
@@ -941,28 +943,106 @@ static bool load_configuration(void)
         return true;
     }
 
-    return create_thingsboard_session();
+    return session_load();
+#else
+    return session_load();
+#endif
 }
+
+/* --------------------------------------------------------------------- */
+/* Fail-off release (D8 / TASK-506A)                                       */
+/* --------------------------------------------------------------------- */
+
+#if KLC_PROFILE_HOMEASSISTANT
+/**
+ * @brief Release the lamp fail-off barrier for the platform-owned session.
+ *
+ * The HA-profile counterpart of the release inside `mqtt_cfg_connect()`: the
+ * platform integration owns the single MQTT session, so `mqtt_cfg` observes it
+ * instead of starting one.  `mqtt_cfg_release_for_external_session()`
+ * (TASK-504B) lifts the barrier only when all three of its preconditions hold
+ * — the broker document was validated and exported in this boot, the transport
+ * reports a connected session, and the applied `mqtt_config` snapshot is a
+ * verified one running exactly those exported parameters.
+ *
+ * Called by the TLS gate once `session_connect()` observed
+ * `HQ_INTEGRATION_CONNECTION_READY` (session up *and* the discovery documents
+ * published), i.e. immediately before TLS_CONNECTED -> ONLINE is declared, and
+ * never from anywhere else: no earlier gate and no other profile path can
+ * energize the lamp.
+ *
+ * A refusal is not a session error: the transport stays with the integration
+ * (the integration owns its own reconnect), the output is forced inactive and
+ * the gate falls back through TLS_FAILED, so a lamp that cannot prove a
+ * verified session for the exported parameters stays dark.
+ *
+ * @return true only when the barrier was lifted for a proven verified session.
+ */
+static bool release_fail_off_for_ready_session(void)
+{
+    const mqtt_cfg_status_t status = mqtt_cfg_release_for_external_session();
+    lamp_status_t lamp;
+
+    if (status == MQTT_CFG_OK)
+    {
+        ESP_LOGI(TAG, "Fail-off released for the verified Home Assistant "
+                      "session (integration READY, discovery published)");
+        return true;
+    }
+
+    if (status == MQTT_CFG_ERR_APPLY)
+    {
+        ESP_LOGE(TAG, "Fail-off release failed: %d (%s)",
+                 (int)status, mqtt_cfg_status_name(status));
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Fail-off release refused: %d (%s) (no connected "
+                      "verified session for the exported broker parameters)",
+                 (int)status, mqtt_cfg_status_name(status));
+    }
+
+    lamp = lamp_control_force_inactive();
+    if (lamp != LAMP_OK)
+    {
+        ESP_LOGE(TAG, "Fail-off could not force the output inactive: %d",
+                 (int)lamp);
+    }
+    return false;
+}
+#endif /* KLC_PROFILE_HOMEASSISTANT */
 
 /* --------------------------------------------------------------------- */
 /* Verified-TLS gate (TASK-110/111)                                        */
 /* --------------------------------------------------------------------- */
 
 /**
- * @brief Run the verified MQTT/TLS connect behind the identity gate.
+ * @brief Run the verified MQTT/TLS connect and release the fail-off barrier.
  *
  * Called only in the machine's TLS state (after the network gate passed).
  * The boot order contract (TASK-111) is enforced here:
  *
  *   1. IDENTITY gate — the ThingsBoard session may only be initialized
  *      with a validated identity (device_identity_is_loaded()).  A missing
- *      or invalid identity is fatal safe-off.
- *   2. VERIFIED-TLS gate (TASK-110) — mqtt_cfg_connect() drives one
- *      verified MQTT/TLS connection over the applied transport and is the
- *      single re-enable transition for the lamp fail-off barrier.
+ *      or invalid identity is fatal safe-off.  The Home Assistant profile
+ *      has no token record: its session validates the schema-2 `device.json`
+ *      `integration_id` and the broker document in `session_load()`.
+ *   2. VERIFIED-TLS gate (TASK-110) — the session drives one verified
+ *      MQTT/TLS connection: `mqtt_cfg_connect()` inside the ThingsBoard
+ *      session, `hq_integration_init()` + a wait for
+ *      `HQ_INTEGRATION_CONNECTION_READY` inside the Home Assistant one.
+ *   3. FAIL-OFF RELEASE (D8) — the single re-enable transition for the lamp
+ *      fail-off barrier, reached only after step 2 proved a verified session
+ *      and never from an earlier gate:
+ *        - ThingsBoard: inside `mqtt_cfg_connect()`,
+ *        - Home Assistant: `release_fail_off_for_ready_session()` through the
+ *          `mqtt_cfg` bridge, exactly when the integration reports READY.
+ *      A refused release is a gate failure: the output is forced inactive
+ *      and the machine cannot reach ONLINE.
  *
- * @return true when the verified TLS transport is established; the caller
- *         delivers TLS_CONNECTED / TLS_FAILED accordingly.
+ * @return true when the verified TLS transport is established AND the output
+ *         may be energized; the caller delivers TLS_CONNECTED / TLS_FAILED
+ *         accordingly.
  */
 static bool connect_verified_tls(void)
 {
@@ -972,28 +1052,33 @@ static bool connect_verified_tls(void)
         }
         s_reprovision_backoff_active = false;
     }
-    if (!s_tb_needs_provisioning && !device_identity_is_loaded()) {
+#if KLC_PROFILE_THINGSBOARD
+    /* IDENTITY gate (TASK-111): only a validated access-token identity may
+     * start the ThingsBoard session.  The Home Assistant profile has no token
+     * record - its session validates the schema-2 `device.json`
+     * `integration_id` and the broker document in session_load(). */
+    if (!session_needs_bootstrap() && !device_identity_is_loaded()) {
         ESP_LOGE(TAG, "Device identity unavailable; ThingsBoard session "
                       "blocked, output stays off");
         return false;
     }
-    if (s_tb_client == NULL && !create_thingsboard_session()) {
+#endif
+    if (!session_is_loaded() && !session_load()) {
         return false;
     }
 
-    mqtt_cfg_status_t status = mqtt_cfg_connect(NETWORK_CONNECT_TIMEOUT_MS);
-    if (status != MQTT_CFG_OK)
+    if (!session_connect())
     {
-        if (status == MQTT_CFG_ERR_AUTH_REJECTED && !s_tb_needs_provisioning) {
+        mqtt_cfg_status_t status = session_last_transport_status();
+        if (status == MQTT_CFG_ERR_AUTH_REJECTED && !session_needs_bootstrap()) {
             ++s_auth_reject_count;
             ESP_LOGW(TAG, "ThingsBoard credentials rejected (%u/%u)",
                      s_auth_reject_count,
                      (unsigned)CONFIG_KLC_AUTH_REJECT_REPROVISION_THRESHOLD);
             if (s_auth_reject_count >= CONFIG_KLC_AUTH_REJECT_REPROVISION_THRESHOLD) {
                 s_auth_reject_count = 0u;
-                if (tb_provisioning_load(&s_provisioning_config) == TB_PROVISIONING_OK) {
-                    destroy_thingsboard_session();
-                    s_tb_needs_provisioning = true;
+                if (bootstrap_provisioning_available()) {
+                    session_deinit();
                     ESP_LOGW(TAG, "Re-provisioning scheduled after auth rejection");
                 } else {
                     ESP_LOGE(TAG, "Bootstrap provisioning credentials unavailable");
@@ -1001,55 +1086,56 @@ static bool connect_verified_tls(void)
             }
         }
         /* Bootstrap sessions are rebuilt by the next TLS attempt. */
-        if (s_tb_needs_provisioning) {
-            destroy_thingsboard_session();
+        if (session_needs_bootstrap()) {
+            session_deinit();
         }
         ESP_LOGE(TAG, "Verified TLS connect failed: %d (%s)"
-                      " (output forced off, ThingsBoard session blocked)",
-                 (int)status, mqtt_cfg_status_name(status));
+                      " (output forced off, %s session blocked)",
+                 (int)status, mqtt_cfg_status_name(status),
+                 KLC_SESSION_NAME);
         return false;
     }
 
-    if (s_tb_needs_provisioning) {
-        tb_provisioning_status_t provisioning_status = tb_provisioning_enroll(
-            s_tb_client, &s_provisioning_config,
-            CONFIG_KLC_THINGSBOARD_PROVISION_TIMEOUT_MS);
-        if (provisioning_status != TB_PROVISIONING_OK ||
+#if KLC_PROFILE_THINGSBOARD
+    if (session_needs_bootstrap()) {
+        const char *reason = "";
+        if (!session_enroll(CONFIG_KLC_THINGSBOARD_PROVISION_TIMEOUT_MS,
+                            &reason) ||
             !load_device_identity()) {
             ESP_LOGE(TAG, "Bootstrap ThingsBoard enrollment failed: %s; "
                           "retry in %u ms",
-                     tb_provisioning_status_name(provisioning_status),
+                     reason,
                      (unsigned)CONFIG_KLC_REPROVISION_BACKOFF_MS);
-            destroy_thingsboard_session();
+            session_deinit();
             s_reprovision_backoff_active = true;
             s_reprovision_retry_at_ms =
                 osal_task_get_time_ms() + CONFIG_KLC_REPROVISION_BACKOFF_MS;
             return false;
         }
-        const char *token = NULL;
-        const char *client_id = NULL;
-        if (device_identity_token(&token) != DEVICE_IDENTITY_OK ||
-            device_identity_client_id(&client_id) != DEVICE_IDENTITY_OK ||
-            tb_client_update_credentials(s_tb_client, token, client_id) != 0) {
-            return false;
-        }
-        if (!load_broker_tls_configuration()) {
-            destroy_thingsboard_session();
-            return false;
-        }
-        s_tb_needs_provisioning = false;
-        status = mqtt_cfg_connect(NETWORK_CONNECT_TIMEOUT_MS);
-        if (status != MQTT_CFG_OK) {
-            return false;
-        }
     }
+#endif
 
     s_auth_reject_count = 0u;
 
+#if KLC_PROFILE_THINGSBOARD
     /* Valid identity + verified TLS: the ThingsBoard session is now ready
-     * to enter the existing synchronization state. */
+     * to enter the existing synchronization state.  The fail-off barrier was
+     * lifted inside mqtt_cfg_connect(). */
     ESP_LOGI(TAG, "Verified TLS connected with validated identity; "
                   "ThingsBoard session initialization allowed");
+#else
+    /* Home Assistant: the integration reported READY (session up and the
+     * discovery documents published), which is the only moment the barrier
+     * may be lifted (D8).  A refusal keeps the output off and fails the
+     * gate, so TLS_CONNECTED -> ONLINE is never declared on partial
+     * evidence. */
+    if (!release_fail_off_for_ready_session())
+    {
+        return false;
+    }
+    ESP_LOGI(TAG, "Verified TLS connected with validated identity; "
+                  "Home Assistant session ready for ONLINE");
+#endif
     return true;
 }
 
@@ -1078,7 +1164,7 @@ static void supervise_iteration(void)
 
     (void)app_state_poll(); /* feed + drive bounded retries (single owner) */
 
-    service_thingsboard_connection();
+    session_poll();
 
     /* Provisioning outcome events (TASK-132/133): the platform fallback
      * controller owns the portal, the adapter stores its notifications and
@@ -1236,6 +1322,13 @@ static void supervise_iteration(void)
              * retry budget is consumed. */
             break;
         }
+        /* TASK-506A: the gate covers BOTH halves of the HA connection -
+         * session_connect() waits for HQ_INTEGRATION_CONNECTION_READY and
+         * connect_verified_tls() then performs the READY-triggered fail-off
+         * release, so the barrier is never lifted by a gate that has not
+         * proven the verified session.  A failed or disconnected integration
+         * lands in the else-arm as TLS_FAILED -> SAFE_OFF with the bounded
+         * retry; the transport reconnect stays with the integration. */
         if (connect_verified_tls())
         {
             (void)app_state_deliver(APP_EVENT_TLS_CONNECTED, APP_OWNER_MQTT);
@@ -1246,13 +1339,13 @@ static void supervise_iteration(void)
         }
         break;
 
+#if KLC_HAS_SYNC_GATE
     case APP_STATE_SYNC:
-        tb_application_poll(s_tb_client);
-        if (tb_application_is_synchronized(s_tb_client))
+        session_app_poll();
+        if (session_is_synchronized())
         {
             (void)app_state_deliver(APP_EVENT_SYNC_COMPLETE,
-                                    APP_OWNER_THINGSBOARD);
-            ota_manager_request_image_confirmation();
+                                    APP_OWNER_INTEGRATION);
             ota_manager_request_check();
         }
         else if (report_entry)
@@ -1260,18 +1353,54 @@ static void supervise_iteration(void)
             ESP_LOGI(TAG, "ThingsBoard state synchronization in progress");
         }
         break;
+#endif /* KLC_HAS_SYNC_GATE */
 
     case APP_STATE_ONLINE:
-        tb_application_poll(s_tb_client);
-        if (tb_application_take_firmware_hint())
+        /* TASK-414: the OTA boot confirmation happens here and nowhere else.
+         * ONLINE is the first healthy state after a verified session, so an
+         * image that fails any earlier gate is never confirmed and the
+         * bootloader rolls it back on the next reset.  The confirmation is
+         * owned by the OSAL in BOTH profiles (TASK-506A keeps it unchanged
+         * for the HA profile, which has no OTA supervisor of its own). */
+        (void)ota_boot_confirm_poll();
+        session_app_poll();
+#if KLC_PROFILE_THINGSBOARD
+        if (session_take_firmware_hint())
         {
             ota_manager_request_check();
         }
         ota_manager_poll();
+#else
+        (void)session_take_firmware_hint();
+#endif
         if (app_state_current() != APP_STATE_ONLINE)
         {
             break;
         }
+#if KLC_PROFILE_HOMEASSISTANT
+        /* TASK-506A: the platform integration owns the session, so a lost or
+         * failed integration is the HA-profile "transport down".  The session
+         * has already forced the output inactive on the READY -> not-ready
+         * edge (session_poll() above); forcing it again here is idempotent
+         * and keeps the guarantee in this one place, and DISCONNECTED sends
+         * the machine back through the gates (SAFE_OFF + bounded retry) with
+         * the reconnect left to the integration. */
+        if (session_status() != SESSION_STATUS_READY)
+        {
+            lamp_status_t lamp = lamp_control_force_inactive();
+            if (lamp != LAMP_OK)
+            {
+                ESP_LOGE(TAG, "Fail-off could not force the output inactive: "
+                              "%d", (int)lamp);
+            }
+            if (app_state_current() == APP_STATE_ONLINE)
+            {
+                (void)app_state_deliver(APP_EVENT_DISCONNECTED,
+                                        APP_OWNER_MQTT);
+            }
+            break;
+        }
+#endif /* KLC_PROFILE_HOMEASSISTANT */
         if (!network_manager_is_connected())
         {
             (void)app_state_deliver(APP_EVENT_DISCONNECTED,
@@ -1329,9 +1458,11 @@ static void supervise_iteration(void)
         {
             stop_provisioning();
         }
-        tb_application_poll(s_tb_client);
-        (void)tb_application_take_firmware_hint();
+        session_app_poll();
+        (void)session_take_firmware_hint();
+#if KLC_PROFILE_THINGSBOARD
         ota_manager_poll();
+#endif
         break;
 
     case APP_STATE_BOOT:
@@ -1351,6 +1482,35 @@ static void supervise(void)
         (void)osal_task_delay_ms(APP_SUPERVISE_PERIOD_MS);
     }
 }
+
+/*
+ * Supervisor test harness hook (TASK-506A).
+ *
+ * The host supervisor suite (`tests/app_state/supervisor_*`) compiles this
+ * very file and drives one supervisor iteration per call, so the gate order,
+ * the READY-triggered fail-off release and the disconnect fail-off are
+ * asserted against the SHIPPED supervisor body instead of a re-implementation.
+ * The symbol is compiled only for that harness: the product image has no
+ * build path that defines KLC_SUPERVISOR_TEST_HARNESS, so the firmware binary
+ * and its symbol table are unchanged.
+ */
+#if defined(KLC_SUPERVISOR_TEST_HARNESS) && KLC_SUPERVISOR_TEST_HARNESS
+void klc_supervisor_run_iteration(void);
+void klc_supervisor_run_iteration(void)
+{
+    supervise_iteration();
+}
+
+/* The boot half of app_main() the suite needs: the OSAL boot confirmation is
+ * initialized through the shipped helper, so the TASK-414 ownership (init
+ * reads the running slot, confirmation only from ONLINE) is what the test
+ * exercises. */
+void klc_supervisor_init_ota_boot_confirm(void);
+void klc_supervisor_init_ota_boot_confirm(void)
+{
+    init_ota_boot_confirm();
+}
+#endif
 
 /* --------------------------------------------------------------------- */
 /* Entry point                                                            */
@@ -1387,6 +1547,11 @@ void app_main(void)
     init_factory_reset();
 #endif
 
+    /* OTA boot control (TASK-414): the OSAL reads the running slot's boot
+     * state once, before any gate can pass.  Confirmation happens later, in
+     * the ONLINE state only (ota_boot_confirm_poll()). */
+    init_ota_boot_confirm();
+
     /* Application state machine + watchdog (TASK-115).  The supervisor
      * loop below is the single watchdog-feeding task. */
     if (app_state_init(&state_cfg) != APP_STATE_OK)
@@ -1400,7 +1565,11 @@ void app_main(void)
         return;
     }
 
+#if KLC_PROFILE_THINGSBOARD
     init_ota_manager(app);
+#else
+    (void)app;
+#endif
 
     /* Wi-Fi onboarding (TASK-109) and the provisioning infrastructure
      * (TASK-127) are brought up lazily by the NETWORK gate on its first

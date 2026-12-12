@@ -94,16 +94,40 @@ tb -X POST "$TB_BASE_URL/api/rpc/twoway/$DEV_ID" \
 ### 0.4 Host tests
 
 ```bash
-# application components
-cmake -S tests/<x> -B /tmp/klc_<x> && cmake --build /tmp/klc_<x> && ctest --test-dir /tmp/klc_<x> --output-on-failure
+# application components (the 12 projects of .github/workflows/build.yml)
+for test in lamp_control app_config app_state device_identity lamp_fs mqtt_cfg \
+            network_manager network_manager/concurrency tb_application \
+            wifi_provisioning_manager ota_manager factory_reset; do
+  cmake -S "tests/$test" -B "/tmp/klc_${test//\//_}" && \
+  cmake --build "/tmp/klc_${test//\//_}" && \
+  ctest --test-dir "/tmp/klc_${test//\//_}" --output-on-failure
+done
 
-# platform (ThingsBoard)
+# platform (ThingsBoard); HQ_DEFCONFIG must be absolute because the platform
+# generator runs from the platform root
 git -C platform/hq_platform submodule update --init tests/unity
-cd platform/hq_platform && cmake -B /tmp/hqp_build -DHQ_DEFCONFIG=defconfig/posix.defconfig -DHQ_BUILD_TESTS=ON \
-  && cmake --build /tmp/hqp_build --target tb_tests && /tmp/hqp_build/tests/tb_tests
+cmake -S platform/hq_platform -B /tmp/hqp_build \
+  -DHQ_DEFCONFIG=$PWD/platform/hq_platform/defconfig/posix.defconfig \
+  -DHQ_BUILD_TESTS=ON && \
+  cmake --build /tmp/hqp_build --target tb_tests && /tmp/hqp_build/tests/tb_tests
 ```
 
-Known failures unrelated to this plan: `wifi_provisioning_fallback_flow_tests`, `wifi_provisioning_race_tests`.
+`tb_application` runs three binaries; the broker regression
+(`tb_broker_integration_tests`) needs `TB_IT_MQTT_URL=mqtt://127.0.0.1:1884`
+and reports **SKIPPED** (exit 77) without a broker — never `Passed`.
+
+Source-level gates of the migration (README pin vs gitlink, retired symbols,
+rollback symbol, single OSAL confirmation owner, CI project list, profile
+closure):
+
+```bash
+python3 scripts/ci/check_migration_gates.py
+```
+
+Known failures unrelated to this plan: `wifi_provisioning_fallback_flow_tests`,
+`wifi_provisioning_race_tests` (they fail to link in the platform tree on this
+host without an extra Python package; the platform `tb_tests` binary that this
+plan uses passes 79/79).
 
 ### 0.5 ThingsBoard source code (optional)
 
@@ -142,7 +166,7 @@ Key locations: `DeviceProvisionServiceImpl`, `ClaimDevicesServiceImpl`, `Custome
 
 ### Changes
 
-- **[PLATFORM]** `src/thingsboard/tb_attributes.c/.h`: new function
+- **[PLATFORM]** `platform/hq_platform/src/integrations/hq_thingsboard/tb_attributes.c/.h`: new function
   `tb_attributes_request(client, client_keys, n_client, shared_keys, n_shared, cb, user_data, timeout_ms)`
   (one `v1/devices/me/attributes/request/{id}` request with `clientKeys` and `sharedKeys`; response
   `{"client":{..},"shared":{..}}`). The existing `request_client`/`request_shared` stay as wrappers.
@@ -258,7 +282,8 @@ For this test it helps to temporarily reduce the backoff in `sdkconfig`.
 - Indication: fast lamp blinking (like the OTA indicator).
 - Action: force the output off → `wifi_mgmt_erase_credentials()` (**[PLATFORM]**, exists)
   → delete `/state/*` → restart.
-- **Kept:** `identity.json`, `provisioning.json`, `mqtt.json`, `device.json`, `manufacturing.json`, `/cert`.
+- **Kept:** `identity.json`, `provisioning.json`, `mqtt.json`, `device.json` (schema 2,
+  `integration_id` names the device inside the integration), `manufacturing.json`, `/cert`.
   After the reset the device opens the Wi-Fi portal and returns to the **same** ThingsBoard device.
   Ownership changes through claiming, not through reset.
 
@@ -294,32 +319,71 @@ Short press ignored; bounce ignored; a hold triggers exactly once; order
 
 ### Changes
 
-- `sdkconfig.defaults`: `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`.
+- `sdkconfig.defaults`, `sdkconfig.defaults.esp32s3`, `sdkconfig.defaults.esp32c6`:
+  `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y` (every board profile).
   Requires reflashing the bootloader (`idf.py flash` does it automatically).
-- `components/ota_manager`: after `APP_EVENT_SYNC_COMPLETE` call
-  `tb_firmware_update_confirm_health()` (**[PLATFORM]**, exists, currently unused).
-  A new image that does not reach synchronization rolls back to the previous one after reset
-  (application watchdog → FATAL → reset).
-- **[PLATFORM]** `src/thingsboard/tb_firmware_update.c`: in `fw_report_state()` also publish
+- `components/ota_manager`: the **OSAL** is the single owner of boot
+  confirmation (TASK-414 / migration plan L5, `docs/MIGRATION_PLAN.md` §3.6):
+  - `ota_boot_confirm_init()` runs once during boot and calls
+    `osal_ota_init()`, which only reads the running slot's boot state;
+  - `ota_boot_confirm_poll()` from the supervisor's `ONLINE` state calls
+    `osal_ota_needs_confirmation()` and then
+    `osal_ota_confirm_running_image()`;
+  - `tb_ota_manager` keeps the ThingsBoard download/apply lifecycle only and
+    has no bootloader-confirmation API.  The product no longer calls
+    `ota_manager_request_image_confirmation()` (removed) or
+    `tb_firmware_update_confirm_health()`.
+
+  A new image that does not reach `ONLINE` stays unconfirmed, so the
+  bootloader reverts to the previous slot on the next reset (the application
+  watchdog → FATAL → reset path included).
+- **[PLATFORM]** `platform/hq_platform/src/integrations/hq_thingsboard/tb_firmware_update.c`: in `fw_report_state()` also publish
   `current_fw_title`/`current_fw_version` (ThingsBoard standard); `fw_title`/`fw_version` stay for compatibility.
   Test in `tests/thingsboard/tb_tests_provision_claim_fwu.c`.
-- `tests/ota/on_target_ota_check.py`: new scenario `--expect rollback` (an image that does not confirm itself
-  – e.g. a build with `confirm_health` deliberately disabled – returns to the old version after restart).
+- `tests/ota/hil_boot_confirm.py`: on-target HIL helper for the two L5
+  scenarios — `stage` writes an image into an OTA slot and selects it as
+  `ESP_OTA_IMG_NEW`; `check --expect confirm|reboot|rollback` asserts the
+  `[osal_ota]` / `[ota_boot]` / `--> online` log markers.
 
 ### Host tests
 
-`tests/ota_manager`: confirm called exactly once after synchronization; no confirm in SAFE_OFF/FATAL.
+`tests/ota_manager`: `ota_boot_confirm_tests` — `osal_ota_init()` runs exactly
+once and never confirms; the image is confirmed only while the online
+predicate is true; a failed confirmation is retried on the bounded schedule;
+`ota_manager_tests` — the ThingsBoard supervisor never confirms the image.
 
 ### Device verification
+
+Follow the platform HIL procedure
+(`hq_platform/docs/THINGBOARD_ESP_HIL_CHECKLIST.md`, section *Rollback*)
+with the lamp's own markers and record both outcomes:
+
+```bash
+# normal confirmation across a reboot
+python3 tests/ota/hil_boot_confirm.py stage --slot ota_1 --image /tmp/klc-ok.bin
+idf.py -p /dev/ttyUSB1 flash && idf.py -p /dev/ttyUSB1 monitor   # capture
+python3 tests/ota/hil_boot_confirm.py check --expect confirm \
+  --log /tmp/klc_hil_confirm.log --version <new-version>
+python3 tests/ota/hil_boot_confirm.py check --expect reboot \
+  --log /tmp/klc_hil_reboot.log  --version <new-version>
+
+# rollback: an image that fails a gate before ONLINE
+python3 tests/ota/hil_boot_confirm.py stage --slot ota_1 --image /tmp/klc-bad.bin
+idf.py -p /dev/ttyUSB1 monitor            # capture boot 1 (fails its gate)
+# reset the board, capture boot 2
+python3 tests/ota/hil_boot_confirm.py check --expect rollback \
+  --log /tmp/klc_hil_rollback_boot1.log --log /tmp/klc_hil_rollback_boot2.log \
+  --version <bad-version> --previous <old-version>
+```
 
 During stage 9 (OTA update) additionally:
 
 ```bash
-grep -E "confirm|rollback|pending verify" /tmp/klc_ota.log
+grep -E "osal_ota|ota_boot|rollback|pending verify" /tmp/klc_ota.log
 tb "$TB_BASE_URL/api/plugins/telemetry/DEVICE/$DEV_ID/values/timeseries?keys=current_fw_title,current_fw_version,fw_state"
 ```
 
-**DoD:** the image confirms itself after synchronization; an unconfirmed image rolls back to the previous one; ThingsBoard shows `current_fw_version`.
+**DoD:** the image confirms itself only after `ONLINE` (`osal_ota_*` is the sole owner, TASK-414); an image that fails a gate before `ONLINE` rolls back to the previous one; ThingsBoard shows `current_fw_version`.
 
 ---
 
@@ -417,6 +481,14 @@ Describe the production-line procedure in `docs/`, without running it:
 - rotation of `provision_device_secret` per production batch,
 - disabling JTAG and UART download mode (eFuse) in the production build.
 
+The document that holds this procedure is
+[`docs/PRODUCTION_SECURITY.md`](docs/PRODUCTION_SECURITY.md); `SECURITY.md`
+links to it and to this stage.  **Nothing in this stage has been executed on
+the test board, and no firmware in this repository is production-ready**: the
+default build boots an unsigned image with flash encryption and Secure Boot
+disabled.  `docs/CLEANUP_INVENTORY.md` §5.4 records the open ownership
+question about how this document and this stage are kept in agreement.
+
 ---
 
 ## Stage 9 – Final verification: new image via OTA from ThingsBoard
@@ -457,7 +529,8 @@ python3 scripts/thingsboard/ota_deploy.py status --device klc-kitchen-99
 
 - log: `DOWNLOADING ... version=1.0.3` → `image activated` → restart →
   `Firmware: title=kitchen_led_controller version=1.0.3` → `last_state=UPDATED`,
-- stage 4: image confirmed (`confirm`), no rollback,
+- stage 4: image confirmed after `ONLINE` by the OSAL
+  (`[ota_boot] Running OTA image confirmed`), no rollback,
 - ThingsBoard: `fw_state=UPDATED`, `current_fw_version=1.0.3`,
 - stage 1: the lamp state from before the update is restored (`sync source=client`).
 

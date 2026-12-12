@@ -3,14 +3,23 @@ CONFIG_IDF_TARGET="esp32"
 
 # RGB lamp variant: red, green and blue are driven by independent PWM pins.
 CONFIG_KLC_LAMP_TYPE_RGB=y
-CONFIG_KLC_LED_RGB_GPIO_R=18
-CONFIG_KLC_LED_RGB_GPIO_G=19
-CONFIG_KLC_LED_RGB_GPIO_B=21
+CONFIG_KLC_LED_RGB_GPIO_R=0
+CONFIG_KLC_LED_RGB_GPIO_G=2
+CONFIG_KLC_LED_RGB_GPIO_B=4
 
 # Flash size — adjust once the exact module SKU is confirmed
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+
+# OTA boot confirmation (TASK-414 / migration plan L5): with rollback enabled
+# a freshly updated image boots in PENDING_VERIFY.  Only the OSAL owns the
+# confirmation -- osal_ota_init() at boot then
+# osal_ota_needs_confirmation()/osal_ota_confirm_running_image() once the
+# application state machine reaches ONLINE (main/app_main.c).  An image that
+# fails a gate before ONLINE is never confirmed, so the bootloader reverts to
+# the previous OTA slot on the next reset.  tb_ota_manager drives only the
+# ThingsBoard download/apply lifecycle.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # Use custom partition table
@@ -36,31 +45,38 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 # handshake.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=32768
 
+# FreeRTOS software-timer task stack (on-target finding, TASK-507): the
+# platform MQTT client queues its commands from its software-timer callbacks
+# (`mqtt_queue_cmd()` in platform/hq_platform/src/connectivity/hq_mqtt/
+# mqtt_app.c builds an `mqtt_cmd_t` — a ~1.8 KiB stack local: a 256 B topic and
+# a CONFIG_MQTT_APP_MESSAGE_MAX_LEN (1536 B) payload).  Those callbacks run on
+# the FreeRTOS timer task, whose ESP-IDF default (CONFIG_FREERTOS_TIMER_TASK_
+# STACK_DEPTH=2048 B) cannot hold that frame: the Home Assistant profile
+# overflowed it ("***ERROR*** A stack overflow in task Tmr Svc") right after
+# the first rejected broker connection, because there the integration owns the
+# reconnect timer and no session teardown happens between attempts (in the
+# ThingsBoard profile the failing gate destroys the session and its timers
+# first, which is why the same platform code did not fault there).  The
+# overflow aborts and reboots the device, so a device whose broker document or
+# certificate is stale would boot-loop instead of parking SAFE_OFF.  4096 B
+# leaves ~2 KiB of headroom over the command frame for the callback chain.
+# A smaller `mqtt_cmd_t` (or queueing from the transport thread) is the proper
+# platform-side fix and is recorded as a platform task, not edited here.
+CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=4096
+
 # Wi-Fi HTTP provisioning (TASK-126): the product-owned provisioning adapter
 # (components/wifi_provisioning_manager) builds the platform provisioning
 # portal (HTTP portal + captive DNS on the shared Mongoose process) into the
-# image.  The platform's automatic fallback controller
-# (wifi_provisioning_controller.c, hq_platform TASK-011..016) is COMPILED IN
-# (TASK-131): CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK=y with a bounded
-# CONNECT_FAILED budget (CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS=2)
-# so a transient connect failure does not open the provisioning AP but
-# exhausted credentials do.  The controller is NOT yet wired into app_main
-# (wiring is TASK-132/133): while half-wired it is inert, and the product
-# still owns the "start provisioning when no saved credential exists"
-# decision through the adapter's has-saved-credentials query.
-CONFIG_WIFI_HTTP_PROVISIONING=y
-CONFIG_WIFI_HTTP_PROVISIONING_AUTO_FALLBACK=y
-CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS=2
-# Success-grace interval (TASK-131): the single source of truth is the
-# platform knob CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS — the product
-# duplicate CONFIG_KLC_PROVISIONING_GRACE_MS was dropped (documented decision
-# in the TASK-131 notes) so the product's grace retire and the platform
-# controller's grace retire both drive the same portal value.  2000 ms keeps
-# the product's historical default.
-CONFIG_WIFI_HTTP_PROVISIONING_SUCCESS_GRACE_MS=2000
+# image.  The feature itself — including the automatic fallback controller and
+# its bounded CONNECT_FAILED budget — is selected by the platform Kconfig
+# profile, not by ESP-IDF symbols: see
+# defconfig/kitchen_led_controller.defconfig
+# (CONFIG_HQ_WIFI_PROVISIONING*, FALLBACK_ATTEMPTS=2,
+# SUCCESS_GRACE_MS=2000).  The old CONFIG_WIFI_HTTP_PROVISIONING_* symbols no
+# longer exist in hq_platform.
 
 CONFIG_KLC_FACTORY_RESET_ENABLE=y
-CONFIG_KLC_FACTORY_RESET_GPIO=0
+CONFIG_KLC_FACTORY_RESET_GPIO=18
 CONFIG_KLC_FACTORY_RESET_ACTIVE_LOW=y
 CONFIG_KLC_FACTORY_RESET_HOLD_MS=5000
 CONFIG_KLC_AUTH_REJECT_REPROVISION_THRESHOLD=3

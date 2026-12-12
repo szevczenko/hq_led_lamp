@@ -3,10 +3,13 @@
 Two clients are provided:
 
 - `ThingsBoardRestClient` — tenant-scoped REST API (authenticated with the
-  tenant API key). See `../../Server-side-api` for the endpoint reference.
+  tenant API key).
 - `ThingsBoardDeviceClient` — device-scoped HTTP API (authenticated with a
   per-device access token), used to act as a mock device for functional
-  tests: https://thingsboard.io/docs/reference/http-api/
+  tests.
+
+Both surfaces follow the HTTP API reference at
+https://thingsboard.io/docs/reference/http-api/
 
 Never log or print an API key or device access token. Callers are
 responsible for keeping those values out of committed files and test output.

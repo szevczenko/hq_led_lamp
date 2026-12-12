@@ -8,8 +8,8 @@
  *
  * Purpose
  * -------
- * The platform Wi-Fi manager (hq_platform `wifi` component) is treated as an
- * external dependency with a rich, manager-internal API: mode selection,
+ * The platform Wi-Fi manager (hq_platform `hq_wifi` component) is treated as
+ * an external dependency with a rich, manager-internal API: mode selection,
  * scans, credentials, persisted configuration schema, IP snapshots.  Product
  * code must not see any of that.  This adapter narrows the platform manager
  * down to the documented product contract:
@@ -207,7 +207,7 @@ bool network_manager_erase_credentials(void);
  *
  * @details TASK-139: the platform fallback controller opens the provisioning
  *          portal only after the configured
- *          CONFIG_WIFI_HTTP_PROVISIONING_FALLBACK_ATTEMPTS consecutive
+ *          CONFIG_HQ_WIFI_PROVISIONING_FALLBACK_ATTEMPTS consecutive
  *          CONNECT_FAILED events, but the platform Wi-Fi manager issues at
  *          most ONE CONNECT_FAILED per connect request and then rests idle.
  *          This call re-requests the station connect so the NETWORK gate can

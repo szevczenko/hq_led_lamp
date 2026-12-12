@@ -6,9 +6,9 @@
  * Runs the production components/device_identity code together with the
  * production components/app_config service against:
  *   - the REAL POSIX OSAL filesystem backend on a temporary LittleFS
- *     volume (platform/hq_platform/src/osal/posix + vendored littlefs),
- *     so /config/manufacturing.json and /config/identity.json are really
- *     read through the logical OSAL paths the mount resolves,
+ *     volume (platform/hq_platform/src/core/hq_osal/posix + vendored
+ *     littlefs), so /config/manufacturing.json and /config/identity.json are
+ *     really read through the logical OSAL paths the mount resolves,
  *   - the vendored cJSON codec (strict schema parsing),
  *   - a test-only lamp-control double (lamp_control_mock.c) for the
  *     deterministic fail-off checks,
@@ -134,7 +134,7 @@ static void commit_manufacturing(app_config_mfg_state_t state,
 {
     app_config_manufacturing_doc_t doc;
     (void)memset(&doc, 0, sizeof(doc));
-    doc.schema_version = APP_CONFIG_SCHEMA_VERSION;
+    doc.schema_version = APP_CONFIG_MANUFACTURING_SCHEMA_VERSION;
     doc.manufacturing_state = state;
     doc.credential_mode = mode;
     TEST_ASSERT_EQUAL_INT(APP_CONFIG_OK,
