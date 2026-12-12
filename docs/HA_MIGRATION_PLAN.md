@@ -868,14 +868,15 @@ and the full host matrix is rerun.
 
 ### 7.5 What the automated gates do *not* cover
 
-Status column: the latest task that actually ran the gate (TASK-509 for the
+Status column: the latest task that actually ran the gate (TASK-510 for the
 build/host rows, TASK-500 for the HIL rows).
 
 | Gate | Owner | Status |
 | --- | --- | --- |
-| Host matrix (14 projects, 25 CTest tests) | TASK-511 / every task | **run, pass** at TASK-509, 0 failures: `lamp_control` 1, `app_config` 2, `app_state` 2, `device_identity` 1, `lamp_fs` 1, `mqtt_cfg` 2 (incl. the TLS integration suite), `network_manager` 1, `network_manager/concurrency` 1, `tb_application` 3 (incl. the broker suite), `ha_application` 4, `ha_migration` 1 (TASK-509: the generated document set against the real `app_config`/`mqtt_cfg` validators), `wifi_provisioning_manager` 2, `ota_manager` 3, `factory_reset` 1 |
-| ESP32 build (`idf.py fullclean && idf.py build`) | TASK-511 / every task | **run, pass** (`exit 0`) at TASK-509 for **both** profiles: `-DHQ_PROFILE=thingsboard` (the default, `kitchen_led_controller.bin` 0x1193b0 B, 37 % of the slot free) and `-DHQ_PROFILE=homeassistant`; the only compiler warning in either is the pre-existing platform one, `captive_dns_server.c:34: 'be16' defined but not used` |
-| `python3 server/scripts/test_pki.py` | TASK-508 / TASK-509 | **run, pass** at TASK-509 (no PKI tooling changed; the run is the DoD gate) |
+| Host matrix (14 projects, 26 CTest tests) | TASK-511 / every task | **run, pass** at TASK-510, 0 failures: `lamp_control` 1, `app_config` 2, `app_state` 2, `device_identity` 1, `lamp_fs` 1, `mqtt_cfg` 2 (incl. the TLS integration suite), `network_manager` 1, `network_manager/concurrency` 1, `tb_application` 3 (incl. the broker suite), `ha_application` 5 (incl. the mTLS broker suite, §7.7), `ha_migration` 1 (TASK-509: the generated document set against the real `app_config`/`mqtt_cfg` validators), `wifi_provisioning_manager` 2, `ota_manager` 3, `factory_reset` 1 |
+| ESP32 build (`idf.py fullclean && idf.py build`) | TASK-511 / every task | **run, pass** (`exit 0`) at TASK-510 for **both** profiles: `-DHQ_PROFILE=thingsboard` (the default, `kitchen_led_controller.bin` 0x1193b0 B, 37 % of the slot free) and `-DHQ_PROFILE=homeassistant`; the only compiler warning in either is the pre-existing platform one, `captive_dns_server.c:34: 'be16' defined but not used` |
+| `python3 server/scripts/test_pki.py` | TASK-508 / TASK-509 | **run, pass** at TASK-510, 6 tests (no PKI tooling changed; the run is the DoD gate) |
+| Local mTLS broker suite (TASK-510) | TASK-510 / TASK-511 | **run, pass** at TASK-510: 4 cases, 0 failures against the local mosquitto listener of §7.7; **exits 77** (ctest *Skipped*) both without a broker and without certificate material, so the CI run with no mTLS broker is green without passing silently |
 | `python3 scripts/ci/check_migration_gates.py` | TASK-511 / TASK-516 | **run, 1 pre-existing failure**: the README pin gate (§1), unrelated to this document |
 | HIL TASK-512–TASK-515 | operator | **not run** — manual stages, see §7.1–7.4 |
 
@@ -908,6 +909,90 @@ this document (which changes no code):
   its own acceptance run; that handshake failure is exactly the **R3** lock-out
   the provisioning channel exists to resolve.
 
+### 7.7 TASK-510 — the product mTLS broker integration test
+
+`tests/ha_application/ha_broker_integration_test.c`
+(`ha_broker_integration_tests`) is the product-level counterpart of the
+platform broker suites. It drives the real Home Assistant application through
+the real platform integration and the real Mongoose transport against a local
+TLS broker that demands a client certificate:
+
+| Step | Product call sequence |
+| --- | --- |
+| 1 | `mqtt_cfg_get_integration_params()` (TASK-504B) reads and validates `/config/mqtt.json`; that export is the **only** source of the endpoint and the `/cert` paths, so a product path supplying anything else fails here |
+| 2 | `hq_integration_init()` applies that export through `mqtt_config_apply_verified()` and owns the single session |
+| 3 | `ha_application_init()` receives the real `hq_integration_status` / `hq_integration_publish_state` operations and `hq_integration_on_command()` registers the command handler — the calls `main/session_homeassistant.c` makes |
+| 4 | on `HQ_INTEGRATION_CONNECTION_READY`: `mqtt_cfg_release_for_external_session()` then `ha_application_on_connected()`, the TASK-506A release of the fail-off barrier |
+
+Assertions are product-specific and made on the wire by a second, verified
+mTLS observer connection: accepted `set_brightness` / `set_light` commands, the
+correlated answer on `.../cmd/<name>/res`, the resulting `.../state` document
+(`light.on`, `light.brightness`, `pwm_duty`, `connection_state`), a rejected
+out-of-range brightness answered with `ok:false` and leaving the lamp
+untouched, no product state publication while the session is down, the release
+refused when the parameters were never exported, and the applied transport
+equal to the verified snapshot (TLS on, `skip_verify` off, the exported `/cert`
+paths, no unverified-TLS fallback).
+
+Verified mutual TLS, discovery, availability and last-will behaviour, and the
+unknown-CA / hostname-mismatch / plaintext-to-TLS rejections, are **not**
+duplicated here: they belong to the platform suites
+(`tests/hq_homeassistant/ha_mtls_broker_test.c` and neighbours, TASK-034) and
+to `tests/mqtt_cfg/mqtt_cfg_tls_it_test.c`.
+
+#### Broker for a local run
+
+The listener must present the `server.crt` of the operator certificate set and
+require a client certificate (`require_certificate true`), which is what makes
+step 2 a real mTLS handshake. With the certificate set in
+`/home/dima/projects/hq_workspace/tmp/hq-mqtt-certs-20261209` (test material
+outside the repository):
+
+```bash
+CERT_DIR=/home/dima/projects/hq_workspace/tmp/hq-mqtt-certs-20261209
+mkdir -p /tmp/hq_ha_it && cat > /tmp/hq_ha_it/mosquitto.conf <<EOF
+listener 8886 127.0.0.1
+allow_anonymous true
+cafile $CERT_DIR/ca.crt
+certfile $CERT_DIR/server.crt
+keyfile $CERT_DIR/server.key
+require_certificate true
+use_identity_as_username false
+EOF
+mosquitto -c /tmp/hq_ha_it/mosquitto.conf -d
+```
+
+Then build and run the suite (the default endpoint is
+`mqtts://localhost:8886`, matching the listener above):
+
+```bash
+cmake -S tests/ha_application -B build/host-tests/ha_application
+cmake --build build/host-tests/ha_application --parallel
+HQ_HA_IT_CERT_DIR="$CERT_DIR" \
+  ctest --test-dir build/host-tests/ha_application \
+        -R ha_broker_integration_tests --output-on-failure
+```
+
+Environment variables (all optional; nothing is compiled in):
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `HQ_HA_IT_CERT_DIR` | directory of the certificate set (`ca.crt`, `client.crt`, `client.key`) | empty → the suite skips |
+| `HQ_HA_IT_CA` / `HQ_HA_IT_CLIENT_CERT` / `HQ_HA_IT_CLIENT_KEY` | override one PEM path | `$HQ_HA_IT_CERT_DIR/<file>` |
+| `HQ_HA_IT_BROKER_URL` | endpoint of the mTLS listener | `mqtts://localhost:8886` |
+
+The certificate bytes are read straight into the suite's own LittleFS volume,
+exactly like the device certificate store; no key is printed, logged or copied
+into the repository (see §10 of `TESTING.md` and the custody rules of TASK-508).
+With no reachable broker, or no certificate set, the binary prints the reason
+and exits **77**, which ctest reports as *Skipped* (`SKIP_RETURN_CODE 77`) —
+never as a pass. That is why the CI host matrix runs it without an mTLS broker
+and still stays green.
+
+Recorded at TASK-510: the suite **passes** (4 cases, 0 failures) against the
+broker command above, and **exits 77** both without a broker and without
+certificate material.
+
 ## 8. Open items this document hands to later tasks
 
 ### 8.1 Product tasks
@@ -924,7 +1009,7 @@ this document (which changes no code):
 | Document the manual OTA of D3 (c) and keep `tb_ota_manager` out of the HA profile — **done**, see §4.6b | TASK-507 |
 | Add `scripts/manufacturing/provision_ha_device.py` (D6) and the custody rules | TASK-508 |
 | Add the document migration generator, its host test and the backup/rollback procedure (R5) — **done**, see §8.3 | TASK-509 |
-| Add the product-level mTLS broker test incl. the D8 release | TASK-510 |
+| Add the product-level mTLS broker test incl. the D8 release — **done**, see §7.7 | TASK-510 |
 | Build both profiles in CI and pin both symbol closures | TASK-511 |
 
 ### 8.2 Platform tasks to raise (never edit the submodule)

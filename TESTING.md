@@ -162,6 +162,51 @@ Runs two test executables. They check:
 - unknown CA and hostname mismatch failures,
 - plaintext and invalid certificate-path rejection.
 
+### Home Assistant application
+
+```bash
+cmake -S tests/ha_application -B /tmp/klc_ha_application
+cmake --build /tmp/klc_ha_application
+ctest --test-dir /tmp/klc_ha_application --output-on-failure
+```
+
+Runs five test executables. The first four are host unit suites over the
+platform doubles; they check the state document (`light.on`,
+`light.brightness`, `pwm_duty`, `connection_state`, `uptime_ms`), the overflow
+suppression of an oversized document, the `set_light` / `set_brightness`
+command contract including rejection of an out-of-range brightness, and the
+conformance of the published entities with the platform discovery bundle (no
+duplicate product entity, D2).
+
+`ha_broker_integration_tests` (TASK-510, H5) is the product-level counterpart
+of the ThingsBoard broker suite: it drives the real `ha_application` through
+`mqtt_cfg_get_integration_params()`, the real platform `hq_integration` and the
+real Mongoose transport against a local TLS broker that demands a client
+certificate. On the wire it asserts the accepted and rejected lamp commands,
+the correlated answers on `.../cmd/<name>/res`, the resulting state document,
+no product publication while disconnected, the TASK-506A READY-triggered
+release of the fail-off barrier (and its refusal when the parameters were never
+exported), and that the applied transport is the verified snapshot of the
+exported `/cert` paths with no unverified-TLS fallback. Verified mTLS,
+discovery, availability and last-will behaviour are covered by the platform
+suites and are deliberately not duplicated here.
+
+The suite needs operator certificate material and a broker; it is not
+self-contained. Point it at the certificate set and start a listener that
+requires a client certificate (the exact commands are in
+`docs/HA_MIGRATION_PLAN.md` §7.7):
+
+```bash
+HQ_HA_IT_CERT_DIR=/path/to/operator/certs \
+  ctest --test-dir /tmp/klc_ha_application \
+        -R ha_broker_integration_tests --output-on-failure
+```
+
+Without a reachable mTLS broker, or without the certificate set, it exits
+**77** and ctest reports *Skipped* — never a pass. That is why the CI host
+matrix runs it with no mTLS broker and stays green. Never copy, print or commit
+`client.key`, `ca.key` or `server.key` (section 10).
+
 ### OTA manager
 
 ```bash

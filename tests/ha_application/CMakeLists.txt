@@ -77,6 +77,16 @@ set(HQ_INTEGRATION_INCLUDE_DIR
     ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/integrations/hq_integration/include)
 set(TB_TEST_MOCK_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/tests/thingsboard)
 set(MQTT_INCLUDE_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_mqtt/include)
+set(MQTT_DIR                 ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_mqtt)
+set(MQTT_BACKEND_DIR         ${MQTT_DIR}/backends/mongoose)
+set(MQTT_PRIVATE_DIR         ${MQTT_DIR}/private)
+set(LAMP_CONTROL_DIR         ${CMAKE_CURRENT_LIST_DIR}/../../components/lamp_control)
+set(HAL_POSIX_DIR            ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/hal/hq_hal/posix)
+set(HA_SRC_DIR               ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/integrations/hq_homeassistant)
+set(MQTT_CFG_DIR             ${CMAKE_CURRENT_LIST_DIR}/../../components/mqtt_cfg)
+set(DEVICE_IDENTITY_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../components/device_identity/include)
+set(LITTLEFS_DIR             ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/third_party/littlefs)
+set(MQTT_CFG_TEST_DIR        ${CMAKE_CURRENT_LIST_DIR}/../mqtt_cfg)
 set(MONGOOSE_DIR             ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_mongoose)
 set(OSAL_DIR                 ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/core/hq_osal)
 set(OSAL_INCLUDE_DIR         ${OSAL_DIR}/include)
@@ -184,6 +194,150 @@ set_source_files_properties(
 target_compile_definitions(ha_application_overflow_tests PRIVATE
   HA_APPLICATION_STATE_MAX_BYTES=116)
 
+# ---------------------------------------------------------------------------
+# ha_broker_integration_tests — the product session over a REAL mTLS broker
+# ---------------------------------------------------------------------------
+# TASK-510 (H5): the product Home Assistant application driven through the REAL
+# platform integration (hq_homeassistant), the REAL Mongoose transport and the
+# REAL mqtt_cfg parameter export against a local TLS broker that demands a
+# client certificate:
+#
+#   mqtt_cfg_get_integration_params()   the validated broker document
+#   hq_integration_init()               the platform applies verified TLS
+#   ha_application_*                    state documents and lamp commands
+#   mqtt_cfg_release_for_external_session()
+#                                       the TASK-506A READY-triggered release
+#
+# Unlike the unit executables above, this one links the REAL lamp_control
+# component (on the platform POSIX HAL PWM backend), so the fail-off barrier
+# and the applied brightness the assertions read are the production ones.  Its
+# own sources replace the mqtt_app double of the unit targets.
+#
+# The binary is registered with ctest with SKIP_RETURN_CODE 77: without a
+# reachable mTLS broker or without operator certificates it exits 77 and ctest
+# reports SKIPPED, never a pass.  The exact broker command is recorded in
+# docs/HA_MIGRATION_PLAN.md (TASK-510).  Operator material is read from
+# HQ_HA_IT_* / HA_IT_CERT_DIR; no certificate or key is committed.
+find_package(OpenSSL REQUIRED)
+
+add_executable(ha_broker_integration_tests
+    ${CMAKE_CURRENT_LIST_DIR}/ha_broker_integration_test.c
+    ${HA_APP_DIR}/ha_application.c
+    ${HA_SRC_DIR}/ha_discovery.c
+    ${HA_SRC_DIR}/ha_integration.c
+    ${LAMP_CONTROL_DIR}/lamp_control.c
+    ${HAL_POSIX_DIR}/hal_pwm_posix.c
+    ${MQTT_CFG_DIR}/mqtt_cfg.c
+    ${MQTT_CFG_TEST_DIR}/device_identity_mock.c
+    ${MQTT_DIR}/mqtt_app.c
+    ${MQTT_DIR}/mqtt_config.c
+    ${MQTT_BACKEND_DIR}/mqtt_backend_mongoose.c
+    ${MONGOOSE_DIR}/mongoose.c
+    ${MONGOOSE_DIR}/mongoose_process.c
+    ${OSAL_COMMON_DIR}/osal_error.c
+    ${OSAL_COMMON_DIR}/osal_log.c
+    ${OSAL_IMPL_DIR}/osal_assert.c
+    ${OSAL_IMPL_DIR}/osal_bin_sem_impl.c
+    ${OSAL_IMPL_DIR}/osal_count_sem_impl.c
+    ${OSAL_IMPL_DIR}/osal_dir_impl.c
+    ${OSAL_IMPL_DIR}/osal_file_impl.c
+    ${OSAL_IMPL_DIR}/osal_log_impl.c
+    ${OSAL_IMPL_DIR}/osal_mount_impl.c
+    ${OSAL_IMPL_DIR}/osal_mutex_impl.c
+    ${OSAL_IMPL_DIR}/osal_queue_impl.c
+    ${OSAL_IMPL_DIR}/osal_task_impl.c
+    ${OSAL_IMPL_DIR}/osal_timer_impl.c
+    ${LITTLEFS_DIR}/lfs.c
+    ${LITTLEFS_DIR}/lfs_util.c
+    ${LITTLEFS_DIR}/bd/lfs_filebd.c
+    ${CJSON_DIR}/cJSON.c
+    ${UNITY_DIR}/unity.c
+)
+
+target_include_directories(ha_broker_integration_tests PRIVATE
+    ${HA_APP_INCLUDE_DIR}
+    ${HQ_INTEGRATION_INCLUDE_DIR}
+    ${HA_SRC_DIR}/include
+    ${LAMP_CONTROL_DIR}/include
+    ${HAL_INCLUDE_DIR}
+    ${HAL_POSIX_DIR}
+    ${MQTT_CFG_DIR}/include
+    ${DEVICE_IDENTITY_INCLUDE_DIR}
+    ${TB_TEST_MOCK_DIR}
+    ${MQTT_INCLUDE_DIR}
+    ${MQTT_PRIVATE_DIR}
+    ${MONGOOSE_DIR}
+    ${MONGOOSE_POSIX_DIR}
+    ${OSAL_INCLUDE_DIR}
+    ${OSAL_IMPL_DIR}
+    ${LITTLEFS_DIR}
+    ${LITTLEFS_DIR}/bd
+    ${CJSON_DIR}
+    ${CMAKE_CURRENT_LIST_DIR}
+    ${CMAKE_CURRENT_LIST_DIR}/config
+    ${UNITY_DIR}
+)
+
+# Strict flags for the test file and the product components under test; the
+# vendored and platform transport sources are built with warnings relaxed,
+# exactly like the other host test projects.
+target_compile_options(ha_broker_integration_tests PRIVATE
+    -Wall -Wextra -Werror -Wpedantic)
+set_source_files_properties(
+    ${HA_SRC_DIR}/ha_discovery.c
+    ${HA_SRC_DIR}/ha_integration.c
+    ${MQTT_CFG_DIR}/mqtt_cfg.c
+    ${MQTT_CFG_TEST_DIR}/device_identity_mock.c
+    ${MQTT_DIR}/mqtt_app.c
+    ${MQTT_DIR}/mqtt_config.c
+    ${MQTT_BACKEND_DIR}/mqtt_backend_mongoose.c
+    ${MONGOOSE_DIR}/mongoose.c
+    ${MONGOOSE_DIR}/mongoose_process.c
+    ${HAL_POSIX_DIR}/hal_pwm_posix.c
+    ${OSAL_COMMON_DIR}/osal_error.c
+    ${OSAL_COMMON_DIR}/osal_log.c
+    ${OSAL_IMPL_DIR}/osal_assert.c
+    ${OSAL_IMPL_DIR}/osal_bin_sem_impl.c
+    ${OSAL_IMPL_DIR}/osal_count_sem_impl.c
+    ${OSAL_IMPL_DIR}/osal_dir_impl.c
+    ${OSAL_IMPL_DIR}/osal_file_impl.c
+    ${OSAL_IMPL_DIR}/osal_log_impl.c
+    ${OSAL_IMPL_DIR}/osal_mount_impl.c
+    ${OSAL_IMPL_DIR}/osal_mutex_impl.c
+    ${OSAL_IMPL_DIR}/osal_queue_impl.c
+    ${OSAL_IMPL_DIR}/osal_task_impl.c
+    ${OSAL_IMPL_DIR}/osal_timer_impl.c
+    ${LITTLEFS_DIR}/lfs.c
+    ${LITTLEFS_DIR}/lfs_util.c
+    ${LITTLEFS_DIR}/bd/lfs_filebd.c
+    ${CJSON_DIR}/cJSON.c
+    ${UNITY_DIR}/unity.c
+    PROPERTIES COMPILE_OPTIONS "-w")
+
+# Host build of the transport: the read-worked Unix arch with the OpenSSL TLS
+# backend, so the verified mTLS handshake (trusted CA, client identity,
+# hostname verification) runs end-to-end exactly like the ESP-IDF mbedTLS path.
+target_compile_definitions(ha_broker_integration_tests PRIVATE
+    CONFIG_HQ_PLATFORM_POSIX
+    MG_ARCH=MG_ARCH_UNIX
+    MG_TLS=MG_TLS_OPENSSL
+    LFS_NO_DEBUG LFS_NO_WARN LFS_NO_ERROR)
+
+target_link_libraries(ha_broker_integration_tests PRIVATE
+    Threads::Threads
+    OpenSSL::SSL
+    OpenSSL::Crypto)
+
+# Operator material is supplied at run time: HQ_HA_IT_CERT_DIR names the
+# directory of the certificate set and HQ_HA_IT_CA / _CLIENT_CERT / _CLIENT_KEY
+# override one file, HQ_HA_IT_BROKER_URL the endpoint.  No path is compiled in,
+# so nothing here is tied to one machine; the cache variable below only lets an
+# operator bake in a default.  With no material the binary exits 77.
+set(HQ_HA_IT_CERT_DIR "" CACHE STRING
+    "Default operator certificate directory of ha_broker_integration_tests")
+target_compile_definitions(ha_broker_integration_tests PRIVATE
+    HA_IT_CERT_DIR="${HQ_HA_IT_CERT_DIR}")
+
 enable_testing()
 add_test(NAME ha_application_tests COMMAND ha_application_tests)
 set_tests_properties(ha_application_tests PROPERTIES
@@ -197,8 +351,14 @@ set_tests_properties(ha_application_command_tests PROPERTIES
 add_test(NAME ha_application_conformance_tests COMMAND ha_application_conformance_tests)
 set_tests_properties(ha_application_conformance_tests PROPERTIES
     LABELS "unit;ha_application")
+add_test(NAME ha_broker_integration_tests COMMAND ha_broker_integration_tests)
+set_tests_properties(ha_broker_integration_tests PROPERTIES
+    LABELS "integration;ha_application"
+    SKIP_RETURN_CODE 77
+    TIMEOUT 240)
 
 message(STATUS "Tests: Building Home Assistant state document test (ha_application_tests)")
 message(STATUS "Tests: Building Home Assistant overflow suppression test (ha_application_overflow_tests)")
 message(STATUS "Tests: Building Home Assistant command test (ha_application_command_tests)")
 message(STATUS "Tests: Building Home Assistant discovery conformance test (ha_application_conformance_tests)")
+message(STATUS "Tests: Building Home Assistant mTLS broker integration test (ha_broker_integration_tests)")
