@@ -88,6 +88,7 @@ set(DEVICE_IDENTITY_INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../components/devic
 set(LITTLEFS_DIR             ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/third_party/littlefs)
 set(MQTT_CFG_TEST_DIR        ${CMAKE_CURRENT_LIST_DIR}/../mqtt_cfg)
 set(MONGOOSE_DIR             ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/connectivity/hq_mongoose)
+set(MONGOOSE_POSIX_DIR       ${MONGOOSE_DIR}/posix)
 set(OSAL_DIR                 ${CMAKE_CURRENT_LIST_DIR}/../../platform/hq_platform/src/core/hq_osal)
 set(OSAL_INCLUDE_DIR         ${OSAL_DIR}/include)
 set(OSAL_IMPL_DIR            ${OSAL_DIR}/posix)

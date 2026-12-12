@@ -568,7 +568,8 @@ cd ~/projects/hq_led_lamp
 
 projects=(lamp_control app_config app_state device_identity lamp_fs mqtt_cfg \
           network_manager network_manager/concurrency tb_application \
-          wifi_provisioning_manager ota_manager factory_reset)
+          ha_application ha_migration wifi_provisioning_manager ota_manager \
+          factory_reset)
 for project in "${projects[@]}"; do
   build_dir="build/host-tests/${project//\//_}"
   cmake -S "tests/$project" -B "$build_dir"

@@ -85,6 +85,7 @@
  */
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -366,9 +367,12 @@ static bool write_product_doc_for(const char *endpoint)
  * broker exactly like the product does (the same CA, the same client
  * identity, the hostname of the endpoint) and never skips verification.
  *
- * It owns its own mg_mgr and is the only thread that touches it; the test
+ * It owns its own mg_mgr and is the only thread that touches it.  The test
  * thread reads the records and hands publish requests over with mg_wakeup(),
- * the pattern the platform's HA broker suites already use.
+ * the wake-up channel the platform's HA broker suites already use - but unlike
+ * them this harness makes the hand-off a real synchronization: the command
+ * buffer is guarded by a mutex, the flags are C11 atomics and the record count
+ * is published with a release store, so no field is shared through `volatile`.
  */
 
 typedef struct observer_record {
@@ -382,16 +386,23 @@ static struct {
     struct mg_connection *wake;
     pthread_t thread;
     bool running;
-    bool ready;
-    volatile bool stop;
-    volatile bool connected;
-    volatile bool subscribed;
-    volatile unsigned publish_requests;
-    volatile unsigned publish_done;
+    atomic_bool ready;
+    atomic_bool stop;
+    atomic_bool connected;
+    atomic_bool subscribed;
+    /* Command hand-off from the test thread to the poll thread.  Topic and
+     * payload are written and read under this lock; the two counters are only
+     * touched under it as well, so the pair of them is the whole protocol. */
+    pthread_mutex_t publish_lock;
+    unsigned publish_requests;
+    unsigned publish_done;
     char publish_topic[RECORD_TOPIC_MAX];
     char publish_payload[RECORD_PAYLOAD_MAX];
+    /* Records are append-only: the poll thread fills a record and only then
+     * publishes the new count (release store), the test thread reads the count
+     * (acquire load) before touching the records it covers. */
     observer_record_t records[OBSERVER_MAX_MESSAGES];
-    volatile int record_count;
+    atomic_int record_count;
 } s_obs;
 
 static char s_obs_ca[TEST_PEM_MAX];
@@ -420,7 +431,8 @@ static void observer_apply_tls(struct mg_connection *nc)
 
 static void observer_record(const struct mg_mqtt_message *mm)
 {
-    int index = s_obs.record_count;
+    const int index = atomic_load_explicit(&s_obs.record_count,
+                                           memory_order_relaxed);
 
     if (index < OBSERVER_MAX_MESSAGES)
     {
@@ -437,7 +449,9 @@ static void observer_record(const struct mg_mqtt_message *mm)
         memcpy(record->payload, mm->data.buf, payload_len);
         record->payload[payload_len] = '\0';
     }
-    s_obs.record_count = index + 1;
+    /* Release store: a reader that sees the new count also sees the record. */
+    atomic_store_explicit(&s_obs.record_count, index + 1,
+                          memory_order_release);
 }
 
 static void observer_ev_handler(struct mg_connection *nc, int ev, void *ev_data)
@@ -452,7 +466,8 @@ static void observer_ev_handler(struct mg_connection *nc, int ev, void *ev_data)
         const int *connack = (const int *)ev_data;
         if (connack != NULL && *connack == 0)
         {
-            s_obs.connected = true;
+            atomic_store_explicit(&s_obs.connected, true,
+                                  memory_order_release);
         }
         break;
     }
@@ -462,7 +477,8 @@ static void observer_ev_handler(struct mg_connection *nc, int ev, void *ev_data)
             (const struct mg_mqtt_message *)ev_data;
         if (mm->cmd == MQTT_CMD_SUBACK)
         {
-            s_obs.subscribed = true;
+            atomic_store_explicit(&s_obs.subscribed, true,
+                                  memory_order_release);
         }
         break;
     }
@@ -472,7 +488,8 @@ static void observer_ev_handler(struct mg_connection *nc, int ev, void *ev_data)
         break;
 
     case MG_EV_CLOSE:
-        s_obs.connected = false;
+        atomic_store_explicit(&s_obs.connected, false,
+                              memory_order_release);
         break;
 
     default:
@@ -487,7 +504,7 @@ static void *observer_run(void *arg)
     /* The wake-up connection is this thread's control channel: mg_wakeup()
      * on it is how the test thread hands work over to the poll thread. */
     s_obs.wake = mg_listen(&s_obs.mgr, "udp://127.0.0.1:0", NULL, NULL);
-    s_obs.ready = true;
+    atomic_store_explicit(&s_obs.ready, true, memory_order_release);
     if (s_obs.wake == NULL)
     {
         return NULL;
@@ -505,9 +522,10 @@ static void *observer_run(void *arg)
                                    observer_ev_handler, NULL);
     }
 
-    while (!s_obs.stop)
+    while (!atomic_load_explicit(&s_obs.stop, memory_order_acquire))
     {
-        if (s_obs.connected && !s_obs.subscribed)
+        if (atomic_load_explicit(&s_obs.connected, memory_order_acquire) &&
+            !atomic_load_explicit(&s_obs.subscribed, memory_order_acquire))
         {
             struct mg_mqtt_opts opts;
 
@@ -521,17 +539,41 @@ static void *observer_run(void *arg)
             (void)mg_mqtt_sub(s_obs.nc, &opts);
         }
 
-        if (s_obs.publish_requests != s_obs.publish_done)
+        /* Take a pending command out of the hand-off buffer, publish it, and
+         * only then acknowledge it, so the writer cannot reuse the buffer
+         * before this thread is done with it. */
         {
-            struct mg_mqtt_opts opts;
+            char topic[RECORD_TOPIC_MAX];
+            char payload[RECORD_PAYLOAD_MAX];
+            unsigned target = 0u;
+            bool pending = false;
 
-            memset(&opts, 0, sizeof(opts));
-            opts.topic = mg_str(s_obs.publish_topic);
-            opts.message = mg_str(s_obs.publish_payload);
-            opts.qos = 1;
-            opts.version = 4;
-            (void)mg_mqtt_pub(s_obs.nc, &opts);
-            s_obs.publish_done = s_obs.publish_requests;
+            (void)pthread_mutex_lock(&s_obs.publish_lock);
+            target = s_obs.publish_requests;
+            if (target != s_obs.publish_done)
+            {
+                pending = true;
+                (void)snprintf(topic, sizeof(topic), "%s", s_obs.publish_topic);
+                (void)snprintf(payload, sizeof(payload), "%s",
+                               s_obs.publish_payload);
+            }
+            (void)pthread_mutex_unlock(&s_obs.publish_lock);
+
+            if (pending)
+            {
+                struct mg_mqtt_opts opts;
+
+                memset(&opts, 0, sizeof(opts));
+                opts.topic = mg_str(topic);
+                opts.message = mg_str(payload);
+                opts.qos = 1;
+                opts.version = 4;
+                (void)mg_mqtt_pub(s_obs.nc, &opts);
+
+                (void)pthread_mutex_lock(&s_obs.publish_lock);
+                s_obs.publish_done = target;
+                (void)pthread_mutex_unlock(&s_obs.publish_lock);
+            }
         }
 
         (void)mg_mgr_poll(&s_obs.mgr, 10);
@@ -564,14 +606,21 @@ static bool observer_start(void)
     memset(&s_obs.mgr, 0, sizeof(s_obs.mgr));
     mg_mgr_init(&s_obs.mgr);
 
+    if (pthread_mutex_init(&s_obs.publish_lock, NULL) != 0)
+    {
+        mg_mgr_free(&s_obs.mgr);
+        return false;
+    }
+
     if (pthread_create(&s_obs.thread, NULL, observer_run, NULL) != 0)
     {
+        (void)pthread_mutex_destroy(&s_obs.publish_lock);
         mg_mgr_free(&s_obs.mgr);
         return false;
     }
     s_obs.running = true;
 
-    while (!s_obs.ready)
+    while (!atomic_load_explicit(&s_obs.ready, memory_order_acquire))
     {
         (void)osal_task_delay_ms(1u);
     }
@@ -584,11 +633,19 @@ static void observer_stop(void)
     {
         return;
     }
-    s_obs.stop = true;
+    atomic_store_explicit(&s_obs.stop, true, memory_order_release);
     (void)pthread_join(s_obs.thread, NULL);
     s_obs.running = false;
     s_obs.nc = NULL;
     s_obs.wake = NULL;
+    (void)pthread_mutex_destroy(&s_obs.publish_lock);
+}
+
+/** @brief Has the observer both connected and subscribed? */
+static bool observer_ready(void)
+{
+    return atomic_load_explicit(&s_obs.connected, memory_order_acquire) &&
+           atomic_load_explicit(&s_obs.subscribed, memory_order_acquire);
 }
 
 /** @brief Wait until the observer's subscription is in place. */
@@ -596,12 +653,12 @@ static bool observer_wait_ready(void)
 {
     uint32_t waited = 0u;
 
-    while (waited < WAIT_TOTAL_MS && !(s_obs.connected && s_obs.subscribed))
+    while (waited < WAIT_TOTAL_MS && !observer_ready())
     {
         (void)osal_task_delay_ms(WAIT_STEP_MS);
         waited += WAIT_STEP_MS;
     }
-    return s_obs.connected && s_obs.subscribed;
+    return observer_ready();
 }
 
 /** @brief Publish a command as the Home Assistant entity templates would. */
@@ -609,26 +666,46 @@ static bool observer_publish(const char *topic, const char *payload)
 {
     uint32_t waited = 0u;
 
+    (void)pthread_mutex_lock(&s_obs.publish_lock);
     (void)snprintf(s_obs.publish_topic, sizeof(s_obs.publish_topic), "%s",
                    topic);
     (void)snprintf(s_obs.publish_payload, sizeof(s_obs.publish_payload), "%s",
                    payload);
     s_obs.publish_requests++;
+    (void)pthread_mutex_unlock(&s_obs.publish_lock);
+
     (void)mg_wakeup(&s_obs.mgr, s_obs.wake->id, NULL, 0);
 
-    while (waited < WAIT_TOTAL_MS &&
-           s_obs.publish_done != s_obs.publish_requests)
+    while (waited < WAIT_TOTAL_MS)
     {
+        bool done;
+
+        (void)pthread_mutex_lock(&s_obs.publish_lock);
+        done = (s_obs.publish_done == s_obs.publish_requests);
+        (void)pthread_mutex_unlock(&s_obs.publish_lock);
+        if (done)
+        {
+            return true;
+        }
         (void)osal_task_delay_ms(WAIT_STEP_MS);
         waited += WAIT_STEP_MS;
     }
-    return s_obs.publish_done == s_obs.publish_requests;
+    return false;
 }
 
 /** @brief Record count at the start of a case (records are append-only). */
 static int observer_mark(void)
 {
-    return s_obs.record_count;
+    return atomic_load_explicit(&s_obs.record_count, memory_order_acquire);
+}
+
+/** @brief Records visible to the reader, capped at the buffer size. */
+static int observer_count(void)
+{
+    const int count =
+        atomic_load_explicit(&s_obs.record_count, memory_order_acquire);
+
+    return count < OBSERVER_MAX_MESSAGES ? count : OBSERVER_MAX_MESSAGES;
 }
 
 /**
@@ -646,9 +723,7 @@ static int observer_wait(int from, const char *topic,
 
     for (;;)
     {
-        const int count = s_obs.record_count < OBSERVER_MAX_MESSAGES
-                              ? s_obs.record_count
-                              : OBSERVER_MAX_MESSAGES;
+        const int count = observer_count();
 
         for (int index = from; index < count; ++index)
         {
@@ -684,9 +759,7 @@ static int observer_wait(int from, const char *topic,
 /** @brief Number of records at or after @p from on @p topic. */
 static int observer_count_topic(int from, const char *topic)
 {
-    const int count = s_obs.record_count < OBSERVER_MAX_MESSAGES
-                          ? s_obs.record_count
-                          : OBSERVER_MAX_MESSAGES;
+    const int count = observer_count();
     int matches = 0;
 
     for (int index = from; index < count; ++index)
