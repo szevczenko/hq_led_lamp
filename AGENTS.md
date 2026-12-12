@@ -106,13 +106,27 @@ Repo-specific facts that cost time to rediscover. Nothing here overrides
   (TASK-513).
 * The HA profile has no SYNC gate and no OTA download/apply path (D3 = (c)).
   Only `osal_ota` confirms, and only from the supervisor's ONLINE arm.
+* **Both profiles are permanent** (D1 closed as retain, TASK-517). Flipping
+  back to the ThingsBoard profile needs its documents — the HA migration
+  rewrote `/config/mqtt.json` to `port=8884` — and the tracked
+  `CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384` makes its handshake fail
+  (`-0x2880`/`-0x2700` → `safe-off`, §8.4). So the configured
+  `flash`+`monitor` loop, run against the default profile, leaves the board on
+  a `safe-off` TB image: re-flash the HA image afterwards
+  (`idf.py -B build/ci-profiles/homeassistant -DSDKCONFIG=build/ci-profiles/homeassistant/sdkconfig -DHQ_PROFILE=homeassistant -p /dev/ttyUSB1 flash`)
+  and confirm `--> online` with no storage write. The storage partition is
+  untouched by a flash, so the HA documents survive.
 * A stale certificate or a mismatched `mqtt.json`/image pair parks the machine
   at `safe-off` with bounded retries — never a plaintext fallback.
 * Gate scripts: `bash scripts/ci/host_matrix.sh` (14 projects / 26 ctest tests),
   `python3 scripts/ci/check_migration_gates.py`, `bash scripts/ci/profile_builds.sh`.
+  Gate 10 pins the retained ThingsBoard profile after TASK-517: do not delete
+  `components/tb_*`, `tests/tb_application`, `main/session_thingsboard.c` or
+  `scripts/thingsboard/` — D1 is closed as **retain**, so a removal needs its own
+  task, its own approval and its own gate change.
 * Never edit `platform/hq_platform`; platform gaps become separate platform tasks.
 
-## Documentation map (after TASK-516)
+## Documentation map (after TASK-517)
 
 * `README.md` documents **both** profiles: the `HQ_PROFILE`→defconfig mapping,
   the HA broker document (`mqtts://home-assistance.local:8884`, mTLS,
@@ -123,17 +137,24 @@ Repo-specific facts that cost time to rediscover. Nothing here overrides
   their **run/not run** status.
 * `docs/HA_MIGRATION_PLAN.md` §7 holds the executed acceptance records
   (§7.1a TASK-512, §7.2a TASK-513, §7.3a TASK-514, §7.4a TASK-515); §10 is the
-  TASK-516 closeout summary (per-stage outcome, gates, open deferrals). §8.4 is
-  the open ThingsBoard-profile defect.
+  TASK-516 closeout summary (per-stage outcome, gates, open deferrals); §11 is
+  the TASK-517 disposition record (D1 **closed as retain** on 2026-12-12: which
+  paths stay, why the remove branch was not taken, the checks run). §8.4 is the
+  open ThingsBoard-profile defect — retention does **not** close it.
 * `components/ha_application/README.md` mirrors the `tb_application` rigor:
   purpose, platform primitives with file/line evidence, wire contract per topic,
   state document per member, command table, fail-off table, test inventory
   (62 cases / 5 executables). Keep the line references current when you touch
   `ha_application.c` or the platform integration — they are the evidence the
   task asks for.
+* `components/tb_application/README.md` opens with the same profile status from
+  the other side: the component is retained as the **ThingsBoard-profile**
+  application layer and names `ha_application` as its HA counterpart. Do not
+  delete it or its `tests/tb_application` project — D1 is closed as retain.
 * `docs/CLEANUP_INVENTORY.md` §12 records the cleanup outcome of the migration
-  and the deferrals it leaves (D1, D3, R7, R8, §8.4, C-05, production
-  readiness). Do not turn a "not run" into a "pass" there.
+  and the deferrals it leaves (D3, R7, R8, §8.4, C-05, production readiness);
+  §13 records the TASK-517 disposition and its effect on each row. Do not turn a
+  "not run" into a "pass" there.
 * `check_migration_gates.py` gate 1 regex is `pinned to commit\`<40 hex>\`` — if
   the README pin sentence is reworded, update the gate, not the pin.
 

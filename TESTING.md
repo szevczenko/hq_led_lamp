@@ -332,6 +332,14 @@ mqtt_cfg: verified transport configured: mqtts://...
 
 ## 6. Rebuild and Flash LittleFS Storage
 
+**These ThingsBoard scripts are retained.** D1 was closed as *retain both
+profiles* on 2026-12-12 (`docs/HA_MIGRATION_PLAN.md` §5.1/§11,
+`docs/CLEANUP_INVENTORY.md` §13), so everything in this section and in
+sections 7, 8 and 8.1 is the live procedure for the ThingsBoard profile — it is
+not deprecated by the Home Assistant migration. The Home Assistant profile's
+provisioning path is the separate serial channel of
+`scripts/manufacturing/` (`docs/HA_MIGRATION_PLAN.md` §5.6).
+
 Use this only when Wi-Fi, provisioning, certificates, or configuration documents change:
 
 ```bash
@@ -639,7 +647,8 @@ bash scripts/ci/host_matrix.sh
 # 3. The source-level migration gates (README pin vs gitlink, retired
 #    symbols, rollback symbol, single OSAL confirmation owner, host matrix vs
 #    the tree, both product profile closures, the workflow contract, the
-#    FreeRTOS timer-task stack floor).
+#    FreeRTOS timer-task stack floor, and the retained ThingsBoard disposition
+#    of D1).
 python3 scripts/ci/check_migration_gates.py
 ```
 

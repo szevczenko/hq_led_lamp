@@ -4,6 +4,33 @@ ThingsBoard desired-state synchronization application logic (TASK-112),
 server-side RPC control (TASK-113) and telemetry/health reporting
 (TASK-114).
 
+## Profile status: this component stays, as the ThingsBoard-profile application layer (D1 closed, TASK-517)
+
+D1 asked whether the ThingsBoard glue survives the Home Assistant migration.
+It is closed as **retain**: this component remains the application layer of the
+**ThingsBoard product profile** (`defconfig/kitchen_led_controller.defconfig`,
+`-DHQ_PROFILE=thingsboard`, the tree's default build), exactly as it is today.
+No file of this component, its host project `tests/tb_application` or the
+ThingsBoard scripts is removed by the migration.
+
+| Field | Value |
+| --- | --- |
+| Decision | **retain both profiles** — `tb_application` and `tb_provisioning` stay in the tree as the ThingsBoard-profile application layer |
+| Date | 2026-12-12 |
+| Approver | project owner / product owner (`CODEOWNERS`: `@szevczenko`), executing the adopted D1 default because no override was recorded before TASK-517 |
+| Record | `docs/HA_MIGRATION_PLAN.md` §5.1 and §11, `docs/CLEANUP_INVENTORY.md` §13 |
+| Home Assistant counterpart | `components/ha_application` — the same layer for the HA profile. The two are **alternatives**, never compiled into the same image: `main/CMakeLists.txt` requires this component only under `CONFIG_HQ_INTEGRATION_THINGSBOARD` and `ha_application` only under `CONFIG_HQ_INTEGRATION_HOMEASSISTANT` |
+| What is *not* claimed | retention is not a statement that the profile works as shipped. The ThingsBoard profile does not reach ThingsBoard on this board at the tracked `sdkconfig.defaults` (`docs/HA_MIGRATION_PLAN.md` §8.4, a pre-existing defect); that defect keeps its own task and is not fixed or hidden here. The on-target boot of the retained profile was re-observed at TASK-517: it loads its documents, attempts the verified handshake, and parks at `safe-off` after five bounded retries with no plaintext fallback |
+
+The retention is deliberate and not incidental: this component carries
+behaviour the HA profile does not have and does not replace — authoritative
+shared attributes, complete-valid-state-only application with bounded
+retry, the server-side RPC surface (`setPower` / `setBrightness` /
+`setState` / `getState`), the telemetry/health record and the OTA firmware
+hint. Deleting it would remove those paths from the product, which is why the
+removal branch of D1 required an explicit owner approval that was never
+recorded.
+
 ## Purpose
 
 `power` and `brightness` shared attributes are authoritative.  This product
@@ -172,7 +199,11 @@ while (running) {
 Host mock tests live in `tests/tb_application` and compile the real
 platform `tb_attributes`/`tb_client`/`tb_rpc`/`tb_telemetry`/`tb_integration`
 sources against the platform's `mqtt_app` test double (the same harness as
-the platform's own `tb_tests`), with a lamp-control double:
+the platform's own `tb_tests`), with a lamp-control double.  Both the project
+and its three executables stay in the host matrix under the retained D1
+decision: `scripts/ci/host_matrix.sh` discovers every project below `tests/`,
+and `tb_broker_integration_tests` keeps its plaintext-broker slot
+(`TB_IT_MQTT_URL`, the CI workflow starts `mosquitto` for it).
 
 ```sh
 cmake -S tests/tb_application -B tests/tb_application/build

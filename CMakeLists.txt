@@ -13,11 +13,11 @@ get_filename_component(HQ_REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/platform/hq_platf
 #   -DHQ_PROFILE=thingsboard     defconfig/kitchen_led_controller.defconfig
 #   -DHQ_PROFILE=homeassistant   defconfig/kitchen_led_controller_ha.defconfig
 #
-# The ThingsBoard profile is the default until D1 (ThingsBoard disposition)
-# closes; the two profiles differ only in the HQ_INTEGRATION choice, so the
-# same source tree builds either image. HQ_PROFILE is a cache variable so the
-# choice survives the ESP-IDF re-configure and can be changed without editing
-# the build system.
+# The ThingsBoard profile is the default build (D1 was closed as "retain both
+# profiles" in TASK-517, docs/HA_MIGRATION_PLAN.md §5.1/§11): the two profiles
+# differ only in the HQ_INTEGRATION choice, so the same source tree builds
+# either image. HQ_PROFILE is a cache variable so the choice survives the
+# ESP-IDF re-configure and can be changed without editing the build system.
 set(HQ_PROFILE "thingsboard" CACHE STRING
     "Product profile to build (thingsboard | homeassistant)")
 set_property(CACHE HQ_PROFILE PROPERTY STRINGS thingsboard homeassistant)

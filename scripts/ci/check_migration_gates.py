@@ -21,7 +21,14 @@ source-level ones a build cannot see:
    confirmation,
 9. `CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH` stays large enough for the platform
    MQTT command frame, which its software-timer callbacks build on the FreeRTOS
-   timer task (the TASK-507 on-target finding).
+   timer task (the TASK-507 on-target finding),
+10. the ThingsBoard disposition D1 (closed as **retain** by TASK-517,
+    `docs/HA_MIGRATION_PLAN.md` §5.1/§11) is still the delivered state: the
+    retained components, the ThingsBoard session module, the host project and
+    the operator scripts exist and are wired, both defconfigs are still built,
+    and the decision is still recorded with its date and approver.  A silent
+    deletion of the retained profile fails here instead of surfacing later as a
+    dangling reference.
 
 Usage:
     python3 scripts/ci/check_migration_gates.py [--repo-root DIR]
@@ -79,6 +86,43 @@ DEFAULTS_FILES = (
     "sdkconfig.defaults",
     "sdkconfig.defaults.esp32s3",
     "sdkconfig.defaults.esp32c6",
+)
+
+# TASK-517 closed D1 as "retain both profiles" (docs/HA_MIGRATION_PLAN.md
+# §5.1/§11, docs/CLEANUP_INVENTORY.md §13).  The retained state is a delivered
+# artifact, not documentation: if one of these paths disappears the tree has
+# silently moved to the remove branch without its own task, approval and cleanup
+# record.  Each entry is (path, what breaks without it).
+DISPOSITION_RETAINED_PATHS = (
+    ("components/tb_application/CMakeLists.txt",
+     "ThingsBoard application layer component"),
+    ("components/tb_application/include/tb_application.h",
+     "ThingsBoard application layer public header"),
+    ("components/tb_application/README.md",
+     "retained-profile status record of the component"),
+    ("components/tb_provisioning/CMakeLists.txt",
+     "ThingsBoard bootstrap-enrollment component"),
+    ("main/session_thingsboard.c",
+     "ThingsBoard-profile integration session module"),
+    ("tests/tb_application/CMakeLists.txt",
+     "ThingsBoard application host test project"),
+    ("scripts/thingsboard/README.md",
+     "ThingsBoard operator/test script suite"),
+    ("scripts/ci/profile_builds.sh",
+     "the script that builds both product profiles"),
+)
+
+# The date the product owner closed D1 (TASK-517).  It is pinned so the
+# disposition cannot lose its date in a later documentation edit.
+DISPOSITION_DATE = "2026-12-12"
+
+# The two paths that must name the retain decision in prose, so the disposition
+# cannot be silently reversed by a documentation edit either: (path, pattern).
+DISPOSITION_RECORDS = (
+    ("components/tb_application/README.md", r"Profile status"),
+    ("docs/HA_MIGRATION_PLAN.md", r"5\.1 D1 .*retain"),
+    ("docs/HA_MIGRATION_PLAN.md", r"11\. ThingsBoard disposition executed"),
+    ("docs/CLEANUP_INVENTORY.md", r"13\. ThingsBoard disposition"),
 )
 
 # (gate name, POSIX ERE pattern, search roots) of every symbol and path the
@@ -497,6 +541,50 @@ class Gates:
                    "timer task; TASK-507)",
                    f"found: {value or 'unset'}")
 
+    # -- gate 10 ----------------------------------------------------------
+    def gate_thingsboard_disposition(self) -> None:
+        """D1 stays closed as retain: the retained profile is still delivered."""
+        missing = [f"{path} ({what})" for path, what in
+                   DISPOSITION_RETAINED_PATHS
+                   if not (self.root / path).is_file()]
+        self.check(not missing,
+                   "the retained ThingsBoard profile has every delivered path "
+                   "(D1 = retain, TASK-517)",
+                   "\n".join(f"missing: {entry}" for entry in missing))
+
+        # Both defconfigs must still be built: retention means the two images,
+        # not only the one the tree happens to build by default.
+        builds = self.read(PROFILE_BUILDS_SCRIPT)
+        absent = [defconfig for defconfig in (DEFAULT_PROFILE, HA_PROFILE)
+                  if defconfig not in builds]
+        self.check(not absent,
+                   f"{PROFILE_BUILDS_SCRIPT} still builds both retained profiles",
+                   "\n".join(f"missing: {defconfig}" for defconfig in absent))
+
+        # The profile session split is what keeps the two application layers
+        # mutually exclusive; dropping the ThingsBoard branch would delete the
+        # retained profile's wiring without removing its files.
+        main_cmake = self.read("main/CMakeLists.txt")
+        self.check("session_thingsboard.c" in main_cmake
+                   and "tb_application" in main_cmake,
+                   "main/CMakeLists.txt still wires the ThingsBoard session and "
+                   "its application component")
+
+        # The decision itself: a date, an approver and the prose records, so a
+        # silent reversal is a gate failure rather than an undocumented change.
+        for relative, pattern in DISPOSITION_RECORDS:
+            self.check(re.search(pattern, self.read(relative)) is not None,
+                       f"{relative} still records the D1 retain disposition "
+                       f"(/{pattern}/)")
+
+        plan = self.read("docs/HA_MIGRATION_PLAN.md")
+        disposition = plan.split("## 11. ThingsBoard disposition executed", 1)
+        self.check(len(disposition) == 2, "the disposition section exists")
+        recorded = disposition[1] if len(disposition) == 2 else ""
+        self.check(DISPOSITION_DATE in recorded and "Approver" in recorded,
+                   f"the disposition records the decision date "
+                   f"({DISPOSITION_DATE}) and its approver")
+
     def run(self) -> int:
         self.gate_readme_pin()
         self.gate_retired_symbols()
@@ -507,6 +595,7 @@ class Gates:
         self.gate_ci_workflow()
         self.gate_ha_profile_ota()
         self.gate_timer_task_stack()
+        self.gate_thingsboard_disposition()
         print(f"== {self.failures} failure(s)")
         return 1 if self.failures else 0
 

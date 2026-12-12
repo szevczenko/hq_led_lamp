@@ -42,7 +42,8 @@ cd "$REPO_ROOT" || exit 1
 
 # Profile name -> defconfig. The order is the build order and the ThingsBoard
 # profile comes first because it is the default of the root CMakeLists.txt
-# (D1 is still open, D7 keeps it the default).
+# (D1 closed as "retain both profiles" in TASK-517, so the default is
+# unchanged; D7 keeps this mapping the only place profile -> defconfig lives).
 PROFILE_NAMES=(thingsboard homeassistant)
 declare -A PROFILE_DEFCONFIG=(
     [thingsboard]="defconfig/kitchen_led_controller.defconfig"

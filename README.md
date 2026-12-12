@@ -14,6 +14,17 @@ The same source tree ships **two product profiles** (D7,
 | ThingsBoard (**default**) | `thingsboard` (or no flag) | `defconfig/kitchen_led_controller.defconfig` | the device owns a ThingsBoard MQTT/TLS session with a per-device access token |
 | Home Assistant | `homeassistant` | `defconfig/kitchen_led_controller_ha.defconfig` | the platform `hq_homeassistant` integration owns the session; the device is a Home Assistant MQTT-discovery device with mTLS |
 
+**Both profiles are permanent** (D1, `docs/HA_MIGRATION_PLAN.md` §5.1 and §11):
+the decision "keep the ThingsBoard glue or remove it after HA verification" was
+closed as **retain** on 2026-12-12 by the product owner, so `tb_application`,
+`tb_provisioning`, the ThingsBoard session module, `tests/tb_application` and
+`scripts/thingsboard/` stay in the tree and in the CI matrix. The Home
+Assistant counterpart of that layer is `components/ha_application`; the two are
+never compiled into the same image (`main/CMakeLists.txt` requires exactly one
+of them, per profile). Retention is not a claim that the ThingsBoard profile
+works as shipped — its tracked-default connect defect stays open at
+`docs/HA_MIGRATION_PLAN.md` §8.4.
+
 Profile documentation:
 
 * ThingsBoard setup, shared attributes, dashboard controls and troubleshooting:
@@ -481,8 +492,11 @@ tests today) and lists a broker-dependent suite that could not run as **NOT
 RUN** rather than as a pass: `tests/ha_application:ha_broker_integration_tests`
 needs an mTLS listener and operator certificates and exits 77 without them.
 `check_migration_gates.py` pins, among others, the README platform pin, both
-profile component closures, the HA profile's D3 symbol split and the FreeRTOS
-timer-task stack floor.
+profile component closures, the HA profile's D3 symbol split, the FreeRTOS
+timer-task stack floor and — since TASK-517 closed D1 as **retain** — the
+ThingsBoard-profile paths and the decision record itself (gate 10), so a silent
+return to the removal branch fails the gate instead of leaving a dangling
+reference behind.
 
 The on-device checks are **not** part of any automated gate; they are the manual
 stages recorded in `docs/HA_MIGRATION_PLAN.md` §7 and summarised under

@@ -5,7 +5,8 @@
 # platform Home Assistant integration instead of the ThingsBoard one. The two
 # profiles are alternatives of the same source tree; the root CMakeLists.txt
 # selects one with the HQ_PROFILE cache variable (D7) and the ThingsBoard
-# profile stays the default until D1 closes.
+# profile is the default build (D1 closed as "retain both profiles" in
+# TASK-517, docs/HA_MIGRATION_PLAN.md §5.1/§11).
 #
 #   -DHQ_PROFILE=thingsboard      -> defconfig/kitchen_led_controller.defconfig
 #   -DHQ_PROFILE=homeassistant    -> this file
