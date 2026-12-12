@@ -43,6 +43,13 @@ Repo-specific facts that cost time to rediscover. Nothing here overrides
 ## Gotchas
 
 * `idf.py flash` always writes `ota_0`; a confirmed `ota_1` image is de-selected.
+* The tracked `sdkconfig.defaults` selects the **RGB** lamp, so
+  `lamp_control` scales each channel by its own level. Every
+  `ha_application` host suite initialises a **single-channel** lamp, so a
+  channel bug is invisible to the whole host matrix — `ha_app_apply_command()`
+  must name the RGB levels itself (`HA_APPLICATION_RGB_CHANNEL_LEVEL`), exactly
+  as `tb_application` does, or the lamp answers `on:true` while staying dark
+  (TASK-513).
 * The HA profile has no SYNC gate and no OTA download/apply path (D3 = (c)).
   Only `osal_ota` confirms, and only from the supervisor's ONLINE arm.
 * A stale certificate or a mismatched `mqtt.json`/image pair parks the machine

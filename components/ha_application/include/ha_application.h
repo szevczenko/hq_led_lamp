@@ -76,6 +76,13 @@
  * reason.  Nothing is clamped: a value outside the range is rejected and the
  * lamp keeps its state.
  *
+ * An accepted command always leaves the RGB channels at full scale
+ * (#HA_APPLICATION_RGB_CHANNEL_LEVEL): the light entity has no colour command,
+ * so the brightness alone sets the output of every build.  The applied channel
+ * levels the module does *not* hold are the ones the lamp starts with — zeros
+ * on an RGB build — and an RGB channel at 0 scales its duty to 0, which would
+ * make every command answer `on:true` while the lamp stayed dark.
+ *
  * The payload never reaches a log or the response: an accepted response
  * carries only the applied `light.on` / `light.brightness` / `pwm_duty`
  * values, and every rejection carries a fixed reason string.  No configuration
@@ -229,6 +236,20 @@ extern "C" {
  * applies.
  */
 #define HA_APPLICATION_DEFAULT_BRIGHTNESS_PERCENT 100u
+
+/**
+ * @brief Channel level an accepted command leaves on every RGB channel.
+ *
+ * The platform light entity has no colour command, so a command names a power
+ * state and a brightness only.  An RGB build scales each channel by its own
+ * level (`(brightness * level + 127) / 255`, `lamp_control.c`) and
+ * lamp_control_init() starts every channel at 0, so the channel levels have to
+ * come from the command path or the applied duty is 0 on every channel and the
+ * lamp never lights.  Full scale on all three is white at the commanded
+ * brightness — the level the ThingsBoard profile and the product's own
+ * indicator/blink states use.
+ */
+#define HA_APPLICATION_RGB_CHANNEL_LEVEL 255u
 
 /**
  * @brief Bounded state-document serialization buffer size (bytes).

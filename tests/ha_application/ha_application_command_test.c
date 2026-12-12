@@ -230,6 +230,25 @@ static void assert_lamp_dark(void)
     TEST_ASSERT_FALSE(applied.output_active);
 }
 
+/**
+ * @brief Assert every RGB channel the command applied is at full scale.
+ *
+ * lamp_control_init() leaves the applied channels at 0 and an RGB build scales
+ * each channel's duty by its own level, so a command that preserved those zeros
+ * would answer a lit lamp while nothing lit up (TASK-513, on the target).
+ */
+static void assert_channels_full_scale(void)
+{
+    const lamp_state_t *requested = lamp_mock_last_requested();
+
+    TEST_ASSERT_EQUAL_UINT(HA_APPLICATION_RGB_CHANNEL_LEVEL,
+                           (unsigned)requested->red);
+    TEST_ASSERT_EQUAL_UINT(HA_APPLICATION_RGB_CHANNEL_LEVEL,
+                           (unsigned)requested->green);
+    TEST_ASSERT_EQUAL_UINT(HA_APPLICATION_RGB_CHANNEL_LEVEL,
+                           (unsigned)requested->blue);
+}
+
 void setUp(void)
 {
     ha_application_deinit();
@@ -278,6 +297,42 @@ static void test_set_light_on_applies_the_default_brightness(void)
 
     /* The first valid command is the D5 milestone. */
     TEST_ASSERT_TRUE(ha_application_has_applied_command());
+}
+
+/**
+ * @brief An accepted command names every channel level the lamp needs.
+ *
+ * The platform light entity carries a power state and a brightness only, and
+ * lamp_control_init() leaves the applied RGB channels at 0 — which a duty of 0
+ * scales to nothing.  This is the TASK-513 on-target finding: without the
+ * channel levels the device answered `ok:true, on:true, pwm_duty:5000` while
+ * the physical output stayed dark.
+ */
+static void test_commands_apply_full_scale_channels(void)
+{
+    app_init(DEFAULT_PERIOD_MS);
+
+    /* D5 start: the lamp is dark and its channels are the init zeros. */
+    TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+                          deliver("set_brightness", "{\"brightness\":50}", 1u));
+    TEST_ASSERT_EQUAL_UINT(1u, lamp_mock_apply_calls());
+    assert_lamp(true, 50u);
+    assert_channels_full_scale();
+
+    TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+                          deliver("set_light", "{\"payload\":\"OFF\"}", 2u));
+    assert_lamp_dark();
+    assert_channels_full_scale();
+
+    TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+                          deliver("set_light", "{\"payload\":\"ON\"}", 3u));
+    assert_lamp(true, 50u);
+    assert_channels_full_scale();
+
+    TEST_ASSERT_EQUAL_INT(HQ_INTEGRATION_COMMAND_ACCEPTED,
+                          deliver("set_brightness", "{\"brightness\":100}", 4u));
+    assert_lamp(true, 100u);
+    assert_channels_full_scale();
 }
 
 static void test_set_light_off_applies_off(void)
@@ -973,6 +1028,7 @@ int main(void)
     UNITY_BEGIN();
 
     RUN_TEST(test_set_light_on_applies_the_default_brightness);
+    RUN_TEST(test_commands_apply_full_scale_channels);
     RUN_TEST(test_set_light_off_applies_off);
     RUN_TEST(test_set_light_accepts_the_object_form);
     RUN_TEST(test_set_light_keeps_the_held_brightness);

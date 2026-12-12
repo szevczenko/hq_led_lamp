@@ -1081,6 +1081,227 @@ TASK-514 records this as the R7 evidence and the platform task stays open.
 Deviation rule: any mismatch is fixed in product code (never in the submodule)
 and the full host matrix is rerun.
 
+### 7.2a TASK-513 acceptance record — executed on the target (2026-12-12)
+
+This stage **ran** against the attached board, the verified mTLS broker and the
+live Home Assistant. Every row of §7.2 passes, after **one product deviation was
+found and fixed** (§7.2a.2). The baseline, the control matrix, the fail-safe
+cases and the gates are below; no key material, token or certificate is
+recorded, and no log line contains one.
+
+#### Baseline (513.1 prerequisite)
+
+| Item | Value |
+| --- | --- |
+| Parent HEAD at entry | `aa1b079c5165dd56854c2c5f0057d89da10fbb21` (AGENTS.md) |
+| Gitlink (`git ls-files -s platform/hq_platform`) | `160000 0ac5328b02ff3ea0811a3b683c3668e54a5aba73` |
+| Checked-out submodule revision | `0ac5328b02ff3ea0811a3b683c3668e54a5aba73` — **unmodified** by this stage (`git status --porcelain` empty before and after) |
+| Worktrees | parent and submodule clean before the first device write |
+| Board | ESP32-D0WD-V3 rev v3.0, 4 MiB, MAC `c0:49:ef:e8:24:b8`, `/dev/ttyUSB1`, esptool v4.14.0, ESP-IDF v5.5.5 |
+| Lamp variant | **RGB** — `CONFIG_KLC_LAMP_TYPE_RGB=y`, channels on GPIO 18 / 19 / 21 (`sdkconfig`) |
+| Image | `-DHQ_PROFILE=homeassistant`, `kitchen_led_controller.bin` 0x111300 bytes (39 % of the slot free), boots `partition=ota_0` |
+| Broker / HA API | `mqtts://home-assistance.local:8884` (verified mTLS, `skip_verify=false`); HA API `http://home-assistance.local:8123` answered `200` for `/api/` |
+
+Entry state: the board was found running the **ThingsBoard** image against the
+migrated HA documents (the TASK-515 same-tree rollback build), so the three
+discovery entities existed but read `unavailable`. The HA-profile build was
+re-flashed before any registration claim was made; §7.1a already records the
+image/document mismatch direction "old image, new documents" (R5).
+
+#### 7.2a.1 Registration and availability (513.1, 513.2)
+
+Discovery, from the boot log of the running image — the three documents the
+platform entity set publishes, and nothing else:
+
+```
+[ha] discovery homeassistant/light/klc-kitchen-99/light/config -> {"name":"Light","unique_id":"klc-kitchen-99_light","state_topic":"hq/v1/default/klc-kitchen-99/state","state_value_template":"{{ 'ON' if value_json.light.on else 'OFF' }}","availability_topic":"hq/v1/default/klc-kitchen-99/availability","command_topic":"hq/v1/default/klc-kitchen-99/cmd/set_light","brightness_state_topic":"hq/v1/default/klc-kitchen-99/state","brightness_value_template":"{{ value_json.light.brightness }}","brightness_command_topic":"hq/v1/default/klc-kitchen-99/cmd/set_brightness","brightness_command_template":"{\"brightness\": {{ value }}}","brightness_scale":100,"device":{"identifiers":["klc-kitchen-99"],"name":"klc-kitchen-99","manufacturer":"hq_platform","model":"hq_homeassistant"}}
+[ha] discovery homeassistant/sensor/klc-kitchen-99/uptime/config -> {"name":"Uptime","unique_id":"klc-kitchen-99_uptime",…,"unit_of_measurement":"ms","state_class":"measurement",…}
+[ha] discovery homeassistant/binary_sensor/klc-kitchen-99/online/config -> {"name":"Online","unique_id":"klc-kitchen-99_online",…,"value_template":"{{ 'ON' if value_json.state == 'online' else 'OFF' }}",…}
+```
+
+The HA API (`GET /api/states`, `Authorization: Bearer $HQ_HA_TOKEN`) reports
+exactly **three** entities for the device, each carrying the `integration_id`
+`klc-kitchen-99` in its friendly name and `unique_id`, and **no** product
+duplicate (D2):
+
+| `entity_id` | state | attributes |
+| --- | --- | --- |
+| `light.klc_kitchen_99_light` | `on` | `supported_color_modes: ["brightness"]`, `brightness: 255` |
+| `sensor.klc_kitchen_99_uptime` | `154070` | `unit_of_measurement: ms`, `state_class: measurement` |
+| `binary_sensor.klc_kitchen_99_online` | `on` | — (availability `online`) |
+
+`binary_sensor.klc_kitchen_99_online` reads `on` for the whole session, i.e.
+availability is `online` while the verified session is up (513.2). The entity
+count is the D2 statement: the dimmable `light` is the platform's single native
+entity, and the product published no `switch`/`sensor` of its own.
+
+#### 7.2a.2 Deviation found: an RGB build answered "on" while the lamp stayed dark
+
+**Symptom (first run, pre-fix).** Every accepted command answered with the
+output dark, at every brightness:
+
+```
+hq/…/cmd/set_brightness {"brightness": 50}
+hq/…/cmd/set_brightness/res {"ok":true,"on":false,"brightness":50,"pwm_duty":0}
+hq/…/cmd/set_light ON
+hq/…/cmd/set_light/res      {"ok":true,"on":false,"brightness":50,"pwm_duty":0}
+hq/…/cmd/set_brightness {"brightness": 100}
+hq/…/cmd/set_brightness/res {"ok":true,"on":false,"brightness":100,"pwm_duty":0}
+```
+
+HA consequently showed the light `off` after `light.turn_on` — so 513.3 and
+513.4 **failed**. The host matrix was green, because every `ha_application` host
+suite (including `ha_broker_integration_tests`) initialises a **single-channel**
+lamp.
+
+**Root cause.** `lamp_control_init()` leaves the applied record at
+`red = green = blue = 0`. An RGB build scales each channel's duty by its own
+level — `(brightness_percent * LAMP_DUTY_SCALE * colours[i] + 127) / 255`
+(`components/lamp_control/lamp_control.c`, `lamp_control_apply_state_locked`) —
+so a channel level of 0 is a duty of 0 and `output_active` stays false.
+`ha_application` built its requested state with
+`desired.red/green/blue = applied.red/green/blue`, i.e. it **preserved those
+init zeros**. The platform light entity has no colour command, so nothing could
+ever name a non-zero level and the lamp could not light at all.
+
+The ThingsBoard profile does not have this bug: `tb_application` sets the
+channels to 255 whenever a payload names no colour
+(`tb_application.c:515–517`, `:526–528`, `:650–653`, `:1109–1111`), which is
+what "a colourless command means white at this brightness" requires.
+
+**Fix (product code only — nothing of the submodule).**
+
+| File | Change |
+| --- | --- |
+| `components/ha_application/ha_application.c` | `ha_app_apply_command()` sets `desired.red/green/blue = HA_APPLICATION_RGB_CHANNEL_LEVEL` instead of copying the applied record |
+| `components/ha_application/include/ha_application.h` | new `HA_APPLICATION_RGB_CHANNEL_LEVEL` (255) plus the contract note in the command section |
+| `tests/ha_application/ha_application_command_test.c` | new `test_commands_apply_full_scale_channels()` (on/off/brightness, asserting the applied channels) |
+| `tests/ha_application/ha_broker_integration_test.c` | the accepted `set_brightness` case now asserts the applied channels of the **real** `lamp_control` |
+
+The regression test was proven to fail on the pre-fix source and to pass on the
+fixed one; the broker suite (which links the real `lamp_control`) asserts the
+same through the real platform integration.
+
+**After the fix, on the same board and the same command stream:**
+
+```
+hq/…/cmd/set_brightness {"brightness": 50}
+hq/…/cmd/set_brightness/res {"ok":true,"on":true,"brightness":50,"pwm_duty":5000}
+```
+
+`[ha_app] command applied: on=on brightness=50` follows in the serial log and HA
+reads `on`, `brightness: 128` (50 % of HA's 255 scale).
+
+#### 7.2a.3 Control matrix through Home Assistant (513.3, 513.4, 513.7)
+
+Driven with `POST /api/services/light/<turn_on|turn_off>` and read back from
+`GET /api/states/light.klc_kitchen_99_light`; the same steps appear on the wire
+in the topic capture.
+
+| Step | HA call | `…/cmd/…` payload | `…/cmd/<name>/res` | `…/state` document |
+| --- | --- | --- | --- | --- |
+| D5 start | — | — | — | `{"light":{"on":false,"brightness":0},…,"pwm_duty":0,…}` |
+| C1 50 % | `turn_on brightness=128` | `set_brightness {"brightness": 50}` | `{"ok":true,"on":true,"brightness":50,"pwm_duty":5000}` | `{"light":{"on":true,"brightness":50},…,"pwm_duty":5000,…}` |
+| C2 1 % | `turn_on brightness=3` | `set_brightness {"brightness": 1}` | `{"ok":true,"on":true,"brightness":1,"pwm_duty":100}` | `{"light":{"on":true,"brightness":1},…,"pwm_duty":100,…}` |
+| C3 100 % | `turn_on brightness=255` | `set_brightness {"brightness": 100}` + `set_light ON` | `{"ok":true,"on":true,"brightness":100,"pwm_duty":10000}` | `{"light":{"on":true,"brightness":100},…,"pwm_duty":10000,…}` |
+| C4 0 | `turn_on brightness=0` | `set_light OFF` | `{"ok":true,"on":false,"brightness":100,"pwm_duty":0}` | `{"light":{"on":false,"brightness":100},…,"pwm_duty":0,…}` |
+| C5 off | `turn_off` | `set_light OFF` | `{"ok":true,"applied":false,"on":false,…,"pwm_duty":0}` | `{"light":{"on":false,"brightness":100},…,"pwm_duty":0,…}` |
+| C6 on again | `turn_on` | `set_light ON` | `{"ok":true,"on":true,"brightness":100,"pwm_duty":10000}` | `{"light":{"on":true,"brightness":100},…,"pwm_duty":10000,…}` |
+
+Reading of the table:
+
+* `pwm_duty` is `brightness × LAMP_DUTY_SCALE` at every lit step (100 → 10000,
+  50 → 5000, 1 → 100) and `0` whenever the output is off, so 513.7's applied
+  state matches the commanded brightness exactly; `connection_state` is
+  `online` and `uptime_ms` increases monotonically in every document.
+* The physical output is the LEDC duty that `lamp_control` programs from that
+  same value at 13-bit resolution on all three channels (GPIO 18/19/21,
+  channels at full scale after the §7.2a.2 fix). No camera or photometer is
+  attached to this host, so the physical evidence is the applied/commanded duty
+  pair above plus the `[ha_app] command applied: on=… brightness=…` serial
+  lines — the electrical path from that record to the pad is the
+  `lamp_control`/`hal_pwm_esp` chain already covered by the host suites.
+* C4 is the documented brightness-0-is-off rule and C5/C6 the documented
+  "off keeps the held brightness, on restores it" rule: HA drops the
+  `brightness` attribute while off and shows 255 again after C6, which is the
+  held 100 % read back through the template.
+* HA's own ordering (`brightness` command before the `on` command, the default
+  `on_command_type`) is visible in C3: `set_brightness` arrives first, then
+  `set_light ON`, and the second is answered `"applied":false` because it asks
+  for the state the output already holds — the duplicate rule of TASK-504A.
+
+#### 7.2a.4 Invalid commands: rejected, answered, lamp unchanged (513.5, 513.6)
+
+Published on the exact command topics with a verified mTLS client (the payloads
+HA's discovery templates generate are recorded in §7.2a.3):
+
+| Case | Published payload | Answer on `…/cmd/<name>/res` | Lamp after |
+| --- | --- | --- | --- |
+| X1 above the range | `set_brightness {"brightness": 101}` | `{"ok":false,"error":"out of range","min":0,"max":100}` | unchanged (100 %) |
+| X2 negative | `set_brightness {"brightness": -1}` | `{"ok":false,"error":"out of range","min":0,"max":100}` | unchanged |
+| X3 fractional | `set_brightness {"brightness": 50.5}` | `{"ok":false,"error":"out of range","min":0,"max":100}` | unchanged |
+| X4 missing member | `set_brightness {}` | `{"ok":false,"error":"missing payload member"}` | unchanged |
+| X5 wrong JSON type | `set_brightness {"brightness": "50"}` | `{"ok":false,"error":"wrong type"}` | unchanged |
+| X6 malformed JSON | `set_brightness {not json` | `{"ok":false,"error":"missing payload member"}` | unchanged |
+| X7 empty payload | `set_brightness ""` | `{"ok":false,"error":"missing payload member"}` | unchanged |
+| X8 invalid ON/OFF | `set_light BOGUS` | `{"ok":false,"error":"invalid payload"}` | unchanged |
+| X9 foreign command | `set_color {"red":1}` | **nothing** — `HQ_INTEGRATION_COMMAND_UNHANDLED` | unchanged |
+
+Clamping never happens: X1/X2/X3 are rejected with the discovered range as the
+recoverable answer (§7.2 513.5), and the trailing `…/state` document still
+reports `{"light":{"on":true,"brightness":100},…,"pwm_duty":10000,…}` — the lamp
+kept its state through every invalid command, which is the fail-off/unchanged
+half of the component contract. X9 is the documented exception to "every command
+is answered": a command that is not one of the two platform entity commands is
+not this entity's command at all and publishes nothing.
+
+#### 7.2a.5 Crash-free window and the gates (513.8)
+
+The configured HIL command ran exactly as `dev-automation` has it
+(`idf.py flash -p /dev/ttyUSB1` + `timeout 1m idf.py monitor` +
+`! grep -q 'Backtrace:'`): **exit 0**, no `Backtrace:`, no `Guru Meditation`, no
+reboot inside the window. The gate walk is the §4.6 sequence and nothing else —
+`--> filesystem`, `--> configuration`, `--> network`, `--> tls`, `--> online`,
+one each, `sync` absent — and the D8 release follows the three discovery
+publications:
+
+```
+[ha] connected to mqtts://home-assistance.local:8884
+… three discovery documents …
+klc: Home Assistant session ready (integration='klc-kitchen-99', verified transport up)
+mqtt_cfg: fail-off released for external verified session (mqtts://home-assistance.local:8884)
+klc: Verified TLS connected with validated identity; Home Assistant session ready for ONLINE
+[hq_app_state] tls --tls-connected(mqtt)--> online (session 1)
+```
+
+The control matrix then ran on that boot while a second verified mTLS subscriber
+captured `hq/v1/default/klc-kitchen-99/#` and a serial reader captured the
+console: 16 `MQTT RX` lines, 5 `[ha_app] command applied` lines, 9 invalid
+commands, **0** `Backtrace:`/`Guru Meditation` and no restart in the whole
+window.
+
+Gates after the fix (all rerun, none masked):
+
+| Gate | Result |
+| --- | --- |
+| `bash scripts/ci/host_matrix.sh` | **pass** — 14 projects, 26 CTest tests, `0 failure(s)`, 1 test *not run* (`ha_broker_integration_tests`, no broker in that shape) |
+| the same with `HQ_HA_IT_CERT_DIR` + the §7.7 mTLS listener | **pass** — 14 projects / 26 tests, `0 failure(s)`, **nothing skipped** (`ha_broker_integration_tests` Passed) |
+| `bash scripts/ci/profile_builds.sh` | **pass** — `thingsboard` 1151920 B, `homeassistant` 1118976 B, `2 built, 0 failure(s)` |
+| `python3 scripts/ci/check_migration_gates.py` | **pass** — `== 0 failure(s)` |
+| ESP32 build of the HA profile | **pass** (the flashed image, 0x111300 bytes, 39 % slot free) |
+| configured flash + 1-minute monitor + no `Backtrace:` | **pass**, exit 0 |
+
+Evidence lives outside the repository in
+`/home/dima/projects/hq_workspace/backups/klc-513-20261212T020420Z/`
+(`SHA256SUMS` over 14 files, no key material, no token): the pre-fix capture
+(`mqtt_capture.log`, `serial_capture.log`), the post-fix control run
+(`mqtt_control_fixed.log`, `serial_control_fixed.log`), the final matrix
+(`mqtt_final.log`, `serial_final.log`), the HIL monitor log
+(`hil_monitor_final.log`, 224 lines), the HA entity list
+(`ha_entities.txt`, `ha_entity_states.json`), the ESP build and flash logs, and
+the three gate logs. `git status --porcelain` in the parent lists only the four
+product/test files of §7.2a.2; the submodule stayed at `0ac5328` and clean.
+
 ### 7.3 TASK-514 — restart and connection-loss safety
 
 | # | Acceptance criterion | Evidence to record |

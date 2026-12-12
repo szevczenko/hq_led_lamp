@@ -620,9 +620,15 @@ static hq_integration_command_result_t ha_app_apply_command(
 
     desired.power = power;
     desired.brightness_percent = brightness;
-    desired.red = applied.red;
-    desired.green = applied.green;
-    desired.blue = applied.blue;
+    /* The platform light entity has no colour command, so the channels always
+     * hold full scale and the commanded brightness alone sets the output.
+     * Preserving the applied record instead would keep the zeros
+     * lamp_control_init() leaves behind, which scale the duty to 0 on every
+     * channel of an RGB build (lamp_control.c applies
+     * (brightness * level + 127) / 255 per channel). */
+    desired.red = HA_APPLICATION_RGB_CHANNEL_LEVEL;
+    desired.green = HA_APPLICATION_RGB_CHANNEL_LEVEL;
+    desired.blue = HA_APPLICATION_RGB_CHANNEL_LEVEL;
 
     duplicate = (applied.power == desired.power) &&
                 (applied.brightness_percent == desired.brightness_percent) &&

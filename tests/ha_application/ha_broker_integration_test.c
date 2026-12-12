@@ -1299,9 +1299,18 @@ static void test_lamp_commands_over_mtls(void)
     TEST_ASSERT_EQUAL_INT(5500, member_int(document, "pwm_duty"));
     cJSON_Delete(document);
 
-    /* A success is never reported before the hardware. */
+    /* A success is never reported before the hardware.  The channels are the
+     * RGB ones the real lamp component scales the duty by: an RGB channel left
+     * at the lamp_control_init() zero drives no duty at all, so an accepted
+     * command has to name a level of its own (TASK-513 on-target finding). */
     TEST_ASSERT_TRUE(lamp_applied().output_active);
     TEST_ASSERT_EQUAL_UINT8(55u, lamp_applied().brightness_percent);
+    TEST_ASSERT_EQUAL_UINT8(HA_APPLICATION_RGB_CHANNEL_LEVEL,
+                            lamp_applied().red);
+    TEST_ASSERT_EQUAL_UINT8(HA_APPLICATION_RGB_CHANNEL_LEVEL,
+                            lamp_applied().green);
+    TEST_ASSERT_EQUAL_UINT8(HA_APPLICATION_RGB_CHANNEL_LEVEL,
+                            lamp_applied().blue);
 
     /* The command answer runs on the transport thread and must not publish; the
      * document is owed to the supervisor's next poll. */
