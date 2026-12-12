@@ -588,9 +588,11 @@ static void ha_app_read_applied(lamp_applied_state_t *out)
  * The requested state is built from the applied one, so a command touches only
  * the members it names: `set_light` changes the power state and leaves the
  * brightness alone (a lamp switched off and on again returns to the brightness
- * the user picked), and `set_brightness` changes the brightness only.  The RGB
- * channels of a build that has them are preserved for the same reason (the
- * platform light entity commands the power state and the brightness only).
+ * the user picked), and `set_brightness` changes the brightness only.  Every
+ * RGB channel of a build that has them is left at full scale
+ * (#HA_APPLICATION_RGB_CHANNEL_LEVEL): the platform light entity commands the
+ * power state and the brightness only, and a channel left at the
+ * lamp_control_init() zero would scale the duty to 0 and keep the lamp dark.
  *
  * A command that asks for the state the output already holds is answered
  * without touching the hardware, so a retransmitted command cannot re-energize
