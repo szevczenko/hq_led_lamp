@@ -111,3 +111,29 @@ Repo-specific facts that cost time to rediscover. Nothing here overrides
 * Gate scripts: `bash scripts/ci/host_matrix.sh` (14 projects / 26 ctest tests),
   `python3 scripts/ci/check_migration_gates.py`, `bash scripts/ci/profile_builds.sh`.
 * Never edit `platform/hq_platform`; platform gaps become separate platform tasks.
+
+## Documentation map (after TASK-516)
+
+* `README.md` documents **both** profiles: the `HQ_PROFILE`→defconfig mapping,
+  the HA broker document (`mqtts://home-assistance.local:8884`, mTLS,
+  `skip_verify` rejected), the D6 serial provisioning channel, the native
+  dimmable light control surface, the D4 last-will/clean-`offline` availability
+  behaviour and the D5/D8 fail-off rules. Its "Verification" section says which
+  two scripts are the gates and its "Targets" table lists the HA HIL stages with
+  their **run/not run** status.
+* `docs/HA_MIGRATION_PLAN.md` §7 holds the executed acceptance records
+  (§7.1a TASK-512, §7.2a TASK-513, §7.3a TASK-514, §7.4a TASK-515); §10 is the
+  TASK-516 closeout summary (per-stage outcome, gates, open deferrals). §8.4 is
+  the open ThingsBoard-profile defect.
+* `components/ha_application/README.md` mirrors the `tb_application` rigor:
+  purpose, platform primitives with file/line evidence, wire contract per topic,
+  state document per member, command table, fail-off table, test inventory
+  (62 cases / 5 executables). Keep the line references current when you touch
+  `ha_application.c` or the platform integration — they are the evidence the
+  task asks for.
+* `docs/CLEANUP_INVENTORY.md` §12 records the cleanup outcome of the migration
+  and the deferrals it leaves (D1, D3, R7, R8, §8.4, C-05, production
+  readiness). Do not turn a "not run" into a "pass" there.
+* `check_migration_gates.py` gate 1 regex is `pinned to commit\`<40 hex>\`` — if
+  the README pin sentence is reworded, update the gate, not the pin.
+

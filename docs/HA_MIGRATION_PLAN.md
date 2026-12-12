@@ -1,8 +1,12 @@
 # hq_led_lamp — Home Assistant migration: design and adopted decisions (TASK-500)
 
-Status: **design only**. This document is the design counterpart of the task
-list `hq_led_lamp-tasks.md` (TASK-500–TASK-517). TASK-500 changes no product
-file: the only tracked change it produces is this document.
+Status: **design and executed evidence**. Sections 1–6 and 8–9 are the TASK-500
+design and decision record; §7 holds the manual HIL acceptance criteria and the
+operation records of TASK-512–TASK-515; §10 is the TASK-516 closeout summary
+(every stage and every gate with its run/not-run status, and the deferrals that
+remain open). This document is the design counterpart of the task list
+`hq_led_lamp-tasks.md` (TASK-500–TASK-517). TASK-500 changed no product file:
+its only tracked change was this document.
 
 Scope of the evidence in this file is the **product** side. The platform
 contracts (verified TLS composition, broker last will, dimmable light entity)
@@ -49,7 +53,9 @@ This is **not** fixed by TASK-500 (DoD: only this document changes). It is
 recorded as an input of TASK-516 (documentation pass), which must update the
 pin line together with the profile documentation. *Closed by TASK-511
 (§7.8.1): the pin line now names `0ac5328b02ff3ea0811a3b683c3668e54a5aba73`,
-so the gate is green and the CI host job does not start red.*
+so the gate is green and the CI host job does not start red.* TASK-516 (§10)
+verified the closing state: gate 1 passes on the delivered documentation and
+`README.md` describes both profiles.
 
 ## 2. ThingsBoard dependency inventory reachable from `main/app_main.c`
 
@@ -2503,3 +2509,100 @@ its own task with its own gates.
 | Decisions D1, D3, D5, D6, D7, D8 recorded exactly as adopted (option, "adopted default", date); D2/D4 as the existing platform contracts; the owner may override an adopted default before its dependent task starts | §5.1–§5.9 |
 | Risk register (no desired-state sync, OTA, certificate provisioning, rollback, the D8 release path) and the HIL acceptance criteria for TASK-512–TASK-515 | §6 (R1–R9) and §7.1–§7.5 |
 | No product file other than this document changes; the submodule is unchanged | TASK-500 edits only `docs/HA_MIGRATION_PLAN.md`; `git status` in `platform/hq_platform` stays clean |
+
+## 10. HIL evidence summary and closeout (TASK-516)
+
+This section is the single-page summary the final documentation pass asked for:
+every manual stage with its outcome, every gate with its result, the deferrals
+that remain open, and the explicit statement that **nothing here is a
+production-readiness claim**.  It repeats no secret, no dump and no log: each row
+points at the section of this document that owns the evidence, and at the
+operator-local directory that holds the artefacts (all outside the repository).
+
+### 10.1 What ran on the target, and what did not
+
+The four HIL stages are **MANUAL** by design: they need `/dev/ttyUSB1`, the
+verified broker `mqtts://home-assistance.local:8884`, a live Home Assistant and
+the operator-local certificate set.  They are never configured as an automated
+per-task check, and an automated run of this task reports them as *not run
+here* — the evidence below was produced by the operator runs on 2026-12-12 and
+is quoted, not re-executed.
+
+| Stage | Result | Where the evidence is | What it proves |
+| --- | --- | --- | --- |
+| TASK-512 — backup, provision, flash, boot, gate walk, mTLS connect, READY release, OTA confirm-after-ONLINE, lamp stays off | **run, pass** (all of 512.1–512.7) | §7.1a; `/home/dima/projects/hq_workspace/backups/klc-20261212T013322Z/` | the HA image boots the five-gate walk with no SYNC stage, completes verified mTLS to `:8884`, releases the D8 barrier only after READY (i.e. after the three discovery documents), and confirms the OTA image only after ONLINE |
+| TASK-513 — registration, availability, control matrix, invalid-command matrix, crash-free window | **run, pass after a product fix** | §7.2a; `/home/dima/projects/hq_workspace/backups/klc-513-20261212T020420Z/` | Home Assistant shows exactly the three platform entities (`light`, `uptime`, `online`), a 7-step control matrix and a 9-case invalid-command matrix behave as contracted, and one deviation was found and fixed: an RGB build answered `on:true` with the lamp dark (§7.2a.2) |
+| TASK-514 — restart and power-cycle fail-off, broker loss, wrong CA, retained-document probe, crash-free window | **run, pass after a product fix**; criteria 514.4 and 514.8 **not run** | §7.3a; `/home/dima/projects/hq_workspace/backups/klc-514-20261212T030949Z/` | D5 (restart comes up dark), D4 (unclean disconnect flips HA to `unavailable` within the same second through the retained will), R3/R6 (wrong CA stays fail-off with bounded retries and no plaintext fallback), and the R7 retain gap observed on the wire; the fix named the session per profile in the failure line (§7.3a.5) |
+| TASK-515 — rollback drill, both paths, return to the HA profile | **run, pass with a recorded deviation** | §7.4a; `/home/dima/projects/hq_workspace/backups/klc-515c-20261212T054004Z/` | path (A) restores the pre-migration firmware and documents bit for bit; path (B) proves the same-tree ThingsBoard rollback (connect, desired-state sync, RPC) but only on `CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=4096` — on the tree's **tracked** default the ThingsBoard profile does not reach ThingsBoard on this board (§8.4, a pre-existing defect, not adopted here) |
+
+**Recorded as not run, not as passed:**
+
+| Item | Why | Where it is recorded |
+| --- | --- | --- |
+| Clean-deinit `offline` availability on the target (criterion 514.4) | the HA profile has no supervisor shutdown path that calls `session_deinit()` (D3 = (c)), so a clean deinit is unreachable without a product change; the platform contract and its broker test cover it | §7.3a.3 |
+| The operator-coupled fail-off release with a held factory-reset blink (criterion 514.8) | needs physical access to the button (GPIO 0, 5 s hold); the code path is unchanged by the migration and the session-driven release stays gated on the bridge | §7.3a.8 |
+| ThingsBoard provisioning portal, claiming and server-side RPC end to end | no tenant and no claiming run in this environment | §7.6, `docs/CLEANUP_INVENTORY.md` §5 |
+| A green GitHub Actions run | no GitHub runner in this environment; the workflow is static-checked and every command it runs was executed locally | §7.8.1 |
+| Secure Boot, flash encryption, a manufacturing fixture | documentation only | `docs/PRODUCTION_SECURITY.md`, `FIRMWARE_PRODUCTION_READINESS_PLAN.md` stage 8 |
+
+### 10.2 Gates re-run for this documentation pass
+
+Only documentation files change in this task, so the gates are the same three
+scripts, run on the resulting tree:
+
+| Gate | Result |
+| --- | --- |
+| `bash scripts/ci/host_matrix.sh` | **run, pass** — `14 project(s), 26 ctest test(s), 0 failure(s)`; the one *not run* is `tests/ha_application:ha_broker_integration_tests` (no mTLS broker in this shape), which the summary lists as NOT RUN rather than as a pass |
+| `bash scripts/ci/profile_builds.sh` | **run, pass** — `2 built, 0 failure(s)`: thingsboard 1151920 B, homeassistant 1118992 B, each from its own clean build directory and its own `sdkconfig` |
+| `python3 scripts/ci/check_migration_gates.py` | **run, pass** — `== 0 failure(s)`, including gate 1 (the README pin equals the gitlink `0ac5328b02ff…`), gate 6 (both profile closures) and gate 8 (the HA profile keeps D3 (c)) |
+
+The configured flash + 1-minute monitor + `! grep -q 'Backtrace:'` loop is
+**not run** by this task: it flashes the board, and the pre-migration state a
+future drill would need to back up first must not be overwritten by a
+documentation pass.  §7.1a–§7.4a record the monitor captures that were taken
+during the operator stages (all `exit 0`, no `Backtrace:`, no
+`Guru Meditation`).
+
+### 10.3 Profile summary as documented in `README.md`
+
+Both profiles are now described in `README.md` at the same level of detail:
+which defconfig and `HQ_PROFILE` value produces which image, the broker
+endpoint per profile (`mqtts://home-assistance.local:8884` for HA,
+`:8883` for ThingsBoard), the provisioning channel (serial D6 for HA, the
+ThingsBoard enrollment for the default profile), the control surface
+(the native dimmable light with `set_light`/`set_brightness` versus the
+`setPower`/`setBrightness`/`setState`/`getState` RPC surface plus shared
+attributes), and the availability behaviour (platform last will and clean
+`offline` versus the ThingsBoard connection state inside the telemetry record).
+Neither section claims production readiness, and the `README.md` "Targets"
+table lists the Home Assistant stages with their run/not-run status next to
+the ThingsBoard evidence.
+
+`components/ha_application/README.md` was rewritten to the rigor of
+`components/tb_application/README.md`: purpose, the platform primitives it uses
+with file/line evidence, the wire contract per topic, the state document member
+by member, the fail-off contract as a table of situations, the test inventory
+per executable, and the list of things the component deliberately does not do.
+
+### 10.4 Deferrals that remain open after this task
+
+Nothing in this list is closed by a documentation change; each keeps its owner
+and the evidence that would close it.
+
+| Item | Owner | Why it stays open |
+| --- | --- | --- |
+| **D1** — ThingsBoard future (keep both profiles or remove the ThingsBoard glue) | product owner | TASK-517 executes the approved disposition. The premise "keep both until HIL passes" is now satisfied for the HA profile, but the ThingsBoard profile's default configuration does **not** reach ThingsBoard on this board (§8.4), so D1 must not close on the assumption that it works as shipped |
+| **D3 = (c)** — OTA under the HA profile | product owner | manual serial flash only; the image has no download/apply path. Moving to (a) needs a platform `hq_ota_http` trigger |
+| **R7 / §8.2** — retained state, discovery and `online` availability | platform | the transport cannot express retain; confirmed on the wire twice (§7.1a, §7.3a.6). Needs a platform task, never a submodule edit from here |
+| **R8 / D6** — field recovery without serial access | product owner | the Wi-Fi portal provisions credentials only; certificates need the D6 serial channel |
+| **§8.4** — ThingsBoard profile does not connect at its tracked defaults | product owner (new task) | a buffer-headroom defect, proven by a one-symbol A/B; not adopted and not fixed by the migration |
+| C-05 — S3/C6 lamp type and pins | hardware owner | still undecided; see `docs/CLEANUP_INVENTORY.md` §5.2 |
+| Production readiness (Secure Boot, flash encryption, manufacturing fixture) | security/ops owner | documentation only; no step executed |
+
+### 10.5 What this section is not
+
+It is not a re-run of the HIL stages and not a production-readiness claim.  It
+quotes the operator records of §7.1a–§7.4a and the gate output of §10.2.  Every
+"pass" above was produced by the named task on the attached board; every item
+that could not be produced in this environment is listed as **not run** in
+§10.1 rather than inferred from a neighbouring result.

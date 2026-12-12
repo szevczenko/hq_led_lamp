@@ -1827,3 +1827,67 @@ No check that needs hardware, a broker, a tenant or a runner was upgraded from
 the L5 HIL rerun recorded in the migration plan's §6.
 
 ---
+
+## 12. Home Assistant migration closeout — cleanup outcomes (TASK-516)
+
+This section records what the Home Assistant migration changed about the cleanup
+inventory, what it deliberately left deferred, and which checks produced the
+evidence.  It adds no new candidate and closes no deferral by assertion: every
+row below points at the record that owns the evidence.  **Nothing here is a
+production-readiness claim** — no Secure Boot, flash-encryption or manufacturing
+step has been executed (`docs/PRODUCTION_SECURITY.md`,
+`FIRMWARE_PRODUCTION_READINESS_PLAN.md` stage 8 are documentation only).
+
+### 12.1 Items the migration closed or reclassified
+
+| ID | Was (L7 outcome) | After the HA migration | Evidence |
+| --- | --- | --- | --- |
+| `C-07` | **Closed** at L7 for the pin, the header, the two-Kconfig section, the structure block and the targets table | **Re-opened and closed again by TASK-516** for the two-profile half: `README.md` now documents both profiles (defconfig/`HQ_PROFILE` mapping, the `mqtts://home-assistance.local:8884` broker document, the D6 serial provisioning channel, the native dimmable light control surface, the last-will and clean-`offline` availability behaviour, the D5/D8 fail-off rules) and lists the Home Assistant HIL stages with their run/not-run status. The structure block now names 13 components with their profile membership and the real `scripts/manufacturing/` content | `README.md` §"Home Assistant profile", §"Verification", §"Targets"; `docs/HA_MIGRATION_PLAN.md` §10.3 |
+| `C-22` | `DEFER` (L6): `tb_application` and the optional `hq_integration` contract | **Unchanged for the ThingsBoard profile, decided for the HA one.** The HA profile adopts the contract platform-side (the integration owns the session) and the product implements it through `components/ha_application`; `tb_application` keeps its direct glue (L6 decision stands). This is not a cleanup of `C-22`; it is the counterpart the L6 decision implicitly predicted | `components/tb_application/README.md` (L6 section), `components/ha_application/README.md` |
+| `C-28`, `C-30`, `C-31`, `C-29` | kept / reviewed at L7 | **Unchanged.** The HA profile reuses the same `mqtt_cfg`, the same shared Unity tree and the same platform mocks; `tests/ha_application` follows the `tests/tb_application` harness pattern without widening the platform test-tree dependency | `tests/ha_application/CMakeLists.txt` header comment |
+| `C-43` | `DEFER`: `scripts/manufacturing/.gitkeep` is an empty placeholder, no tooling exists there | **Partially resolved, still not deletable by this inventory.** TASK-508/TASK-509 added real tooling (`provision_ha_device.py`, `generate_ha_payload.py`, `README.md`) beside the placeholder, so the "no manufacturing tooling exists" half of the deferral is now false — but deleting the placeholder is still the product owner's decision and this task changes documentation only | `README.md` structure block; `scripts/manufacturing/README.md`; §5.1 |
+| `C-44` | `DEFER`: `scripts/server/.gitkeep` | **Unchanged.** Still an empty placeholder; the real server scripts live in `server/scripts/` | §5.1 |
+
+### 12.2 Still deferred — owner, reason, required validation
+
+Every item keeps the owner and the open question it had; the migration narrowed
+some of them and made none of them disposable.
+
+| ID | Item | Owner | Why it stays deferred after the HA migration | What would close it |
+| --- | --- | --- | --- | --- |
+| — | **D1** — keep both profiles or remove the ThingsBoard glue (`tb_application`, `tb_provisioning`, the ThingsBoard session, `scripts/thingsboard/` consumers) | product owner | TASK-517 executes the approved disposition. The HA profile's HIL is accepted (§12.3), but the ThingsBoard profile does **not** reach ThingsBoard on this board at the tree's tracked defaults (`docs/HA_MIGRATION_PLAN.md` §8.4), so removing or keeping it on the assumption that it "works as shipped" would be unsupported either way | The approved D1 action, recorded with date and approver in `docs/HA_MIGRATION_PLAN.md` and here |
+| — | **R7 / platform task** — retained `state`, discovery **and `online` availability** | platform (never this submodule) | `mqtt_app_post_data()` cannot express retain, so only the broker will is retained. Confirmed on the wire twice (§7.1a and §7.3a.6) | A platform retain path plus a broker assertion that a fresh subscriber receives state, discovery and `online` |
+| — | **D3 = (c)** — OTA under the HA profile | product owner | the HA image has no download/apply path; firmware changes are a documented manual serial flash. Moving to option (a) needs a platform `hq_ota_http` trigger | A platform OTA trigger for the HA profile and a re-run of the rollback drill |
+| `C-05` | `sdkconfig.defaults.esp32{s3,c6}` lamp type / pins | hardware owner | still a hardware decision; both targets inherit the base RGB selection and the C6 does not build (`mongoose.h` → `soc/rtc_cntl_reg.h`, unchanged at this pin) | Real pins known → set the lamp type/pins, re-run configure+build for that target and verify the output |
+| `C-23` | `components/tb_provisioning` has no host test project | migration implementer / product maintainer | unchanged by the HA work; the component is still ThingsBoard-profile-only and its only coverage remains the on-target provisioning flow | A decided test plan plus a `tests/tb_provisioning` entry in the CI matrix |
+| `C-28` | `KLC_LED_PWM_RESOLUTION_BITS` is a no-op knob | product maintainer + platform HAL owner | unchanged; the fixed 13-bit choice lives in the submodule | A platform-side configurable resolution plus a `lamp_control` duty-mapping check |
+| `C-43`/`C-44` | the two `scripts/*/.gitkeep` placeholders | product maintainer (`@szevczenko`) | `C-43`'s premise partly fell (real manufacturing tooling exists now) but the delete decision is still the owner's; `C-44` is unchanged | Maintainer confirms no further tooling is pending; delete the placeholder(s) and the matching README lines in one change |
+| `C-48` | `docs/PRODUCTION_SECURITY.md` ownership | security owner (`@szevczenko`) | unchanged; whether it is canonical or a duplicate of readiness stage 8 is still an ownership call. The HA profile adds no new security document and reuses the same verified-TLS gate | The owner states which document is canonical |
+| `C-50` | `docs/AI_ARCHITECT_PROMPT_THINGSBOARD_CUSTOMER_CLAIMING.md` | product maintainer + claiming owner | unchanged; claiming is a ThingsBoard feature and D1 is open | Every requirement traceable to the claiming documents, owner agrees to move or delete |
+| `C-53` | `.github/agents/*.agent.md` | product maintainer | unchanged; the agent definitions still describe the two-Kconfig/two-profile layout (checked by gate 7 of `check_migration_gates.py` in the sense that the workflow holds no divergent copy) | A review of the agent text against the delivered profiles |
+| `C-52` | CI workflow hardening | product maintainer | unchanged; the workflow now calls `scripts/ci/profile_builds.sh` (both profiles) and `scripts/ci/host_matrix.sh`, and a green run on a real runner is still not claimed | A green GitHub Actions run on a real runner |
+| `C-27` | `main/CMakeLists.txt` `REQUIRES` | migration implementer | **narrowed**: the file now selects the session per profile and the HA branch requires `hq_homeassistant ha_application`, so a ThingsBoard component is never requested by the HA image. The remaining item (whether the per-profile branch belongs in `main/`) stays as it was | A decide-and-record on the per-profile CMake split, or leave it as the accepted shape |
+
+### 12.3 Checks that produced the evidence for this section
+
+Status is exactly what was run; nothing is upgraded from "not run" to "passed".
+
+| Check | Result |
+| --- | --- |
+| `bash scripts/ci/host_matrix.sh` | **run, pass** — 14 projects, 26 CTest tests, 0 failures; 1 test *not run* (`tests/ha_application:ha_broker_integration_tests`, no mTLS broker in this shape) |
+| `bash scripts/ci/profile_builds.sh` | **run, pass** — `2 built, 0 failure(s)`: thingsboard 1151920 B, homeassistant 1118992 B |
+| `python3 scripts/ci/check_migration_gates.py` | **run, pass** — `== 0 failure(s)` |
+| The full HIL matrix TASK-512–TASK-515 | **run by the operator on the target on 2026-12-12**, recorded in `docs/HA_MIGRATION_PLAN.md` §7.1a–§7.4a and summarised in §10.1. **Not run by this task**: it needs the board, the broker and the operator material, and this task changes documentation only |
+| Criteria 514.4 (clean-deinit `offline`) and 514.8 (held factory-reset blink) | **not run** — unreachable without a product change and without physical button access, respectively (§7.3a.3, §7.3a.8) |
+| ThingsBoard-profile connect at the tracked defaults | **run, fails on this board** (§8.4) — recorded by TASK-515, not fixed, not adopted |
+| Secure Boot / flash encryption / manufacturing fixture | **not run** — documentation only (`docs/PRODUCTION_SECURITY.md`) |
+| A green GitHub Actions run | **not run** — no runner in this environment; the workflow is static-checked and every command it runs was executed locally (§7.8.1) |
+
+### 12.4 What this section is not
+
+It is not a re-audit of §1–§11 and it does not re-classify anything those
+sections decided.  It records only the cleanup consequences of the Home
+Assistant migration: which items the delivered documentation closes, which keep
+their deferral (with the owner and the open question), and which checks produced
+the evidence quoted here.  The production-readiness posture of the repository is
+unchanged: no image produced by this tree is production-ready.
