@@ -47,7 +47,9 @@ FAIL: README pin equals the gitlink (0ac5328b02ff)
 
 This is **not** fixed by TASK-500 (DoD: only this document changes). It is
 recorded as an input of TASK-516 (documentation pass), which must update the
-pin line together with the profile documentation.
+pin line together with the profile documentation. *Closed by TASK-511
+(§7.8.1): the pin line now names `0ac5328b02ff3ea0811a3b683c3668e54a5aba73`,
+so the gate is green and the CI host job does not start red.*
 
 ## 2. ThingsBoard dependency inventory reachable from `main/app_main.c`
 
@@ -759,7 +761,7 @@ such.
 | Adopted value | **a second defconfig plus an explicit selection variable**; the ThingsBoard profile stays the default until D1 closes |
 | Date | 2026-12-11 |
 | Depends on | TASK-502 (adds `defconfig/kitchen_led_controller_ha.defconfig` and the selection in the root `CMakeLists.txt`), TASK-511 (builds both in CI) |
-| Current state | the root `CMakeLists.txt:9–10` hard-codes `HQ_DEFCONFIG` to `defconfig/kitchen_led_controller.defconfig`; `scripts/ci/check_migration_gates.py:33` repeats that default and `:88–107` pins the ThingsBoard profile's symbol closure, so the HA profile needs its own expected closure there (TASK-511) |
+| Current state | **closed by TASK-511** (§7.8): the root `CMakeLists.txt` resolves `HQ_PROFILE` to one of the two defconfigs, `scripts/ci/profile_builds.sh` builds both in CI and locally, and gates 6–7 of `scripts/ci/check_migration_gates.py` pin both symbol closures and name the mapping (§5.7 originally recorded the single-defconfig state and the pending closure pin, both superseded here) |
 
 ### 5.8 D8 — Fail-off release owner under the HA profile: **adopted: add the bridge**
 
@@ -868,16 +870,16 @@ and the full host matrix is rerun.
 
 ### 7.5 What the automated gates do *not* cover
 
-Status column: the latest task that actually ran the gate (TASK-510 for the
+Status column: the latest task that actually ran the gate (TASK-511 for the
 build/host rows, TASK-500 for the HIL rows).
 
 | Gate | Owner | Status |
 | --- | --- | --- |
-| Host matrix (14 projects, 26 CTest tests) | TASK-511 / every task | **run, pass** at TASK-510, 0 failures: `lamp_control` 1, `app_config` 2, `app_state` 2, `device_identity` 1, `lamp_fs` 1, `mqtt_cfg` 2 (incl. the TLS integration suite), `network_manager` 1, `network_manager/concurrency` 1, `tb_application` 3 (incl. the broker suite), `ha_application` 5 (incl. the mTLS broker suite, §7.7), `ha_migration` 1 (TASK-509: the generated document set against the real `app_config`/`mqtt_cfg` validators), `wifi_provisioning_manager` 2, `ota_manager` 3, `factory_reset` 1 |
-| ESP32 build (`idf.py fullclean && idf.py build`) | TASK-511 / every task | **run, pass** (`exit 0`) at TASK-510 for **both** profiles: `-DHQ_PROFILE=thingsboard` (the default, `kitchen_led_controller.bin` 0x1193b0 B, 37 % of the slot free) and `-DHQ_PROFILE=homeassistant`; the only compiler warning in either is the pre-existing platform one, `captive_dns_server.c:34: 'be16' defined but not used` |
-| `python3 server/scripts/test_pki.py` | TASK-508 / TASK-509 | **run, pass** at TASK-510, 6 tests (no PKI tooling changed; the run is the DoD gate) |
-| Local mTLS broker suite (TASK-510) | TASK-510 / TASK-511 | **run, pass** at TASK-510: 4 cases, 0 failures against the local mosquitto listener of §7.7; **exits 77** (ctest *Skipped*) both without a broker and without certificate material, so the CI run with no mTLS broker is green without passing silently |
-| `python3 scripts/ci/check_migration_gates.py` | TASK-511 / TASK-516 | **run, 1 pre-existing failure**: the README pin gate (§1), unrelated to this document |
+| Host matrix (14 projects, 26 CTest tests) | TASK-511 / every task | **run, pass** at TASK-511 through `scripts/ci/host_matrix.sh`, 0 failures: `lamp_control` 1, `app_config` 2, `app_state` 2, `device_identity` 1, `lamp_fs` 1, `mqtt_cfg` 2 (incl. the TLS integration suite), `network_manager` 1, `network_manager/concurrency` 1, `tb_application` 3 (incl. the broker suite), `ha_application` 5 (incl. the mTLS broker suite, §7.7), `ha_migration` 1 (TASK-509: the generated document set against the real `app_config`/`mqtt_cfg` validators), `wifi_provisioning_manager` 2, `ota_manager` 3, `factory_reset` 1. In CI the product mTLS suite is the one test that reports *Skipped* (§7.8.1) |
+| ESP32 build (`bash scripts/ci/profile_builds.sh`, i.e. `idf.py fullclean && idf.py build` per profile) | TASK-511 / every task | **run, pass** (`exit 0`) at TASK-511 for **both** profiles, each from a fullclean tree with its own build directory and `sdkconfig`: `-DHQ_PROFILE=thingsboard` (`kitchen_led_controller.bin` 1151920 B) and `-DHQ_PROFILE=homeassistant` (1118976 B); the only compiler warning in either is the pre-existing platform one, `captive_dns_server.c:34: 'be16' defined but not used` |
+| `python3 server/scripts/test_pki.py` | TASK-508 / TASK-509 | **run, pass** at TASK-511 (inside the host matrix), 6 tests |
+| Local mTLS broker suite (TASK-510) | TASK-510 / TASK-511 | **run, pass** at TASK-511 with the §7.7 listener and the operator certificate set (`ha_broker_integration_tests` Passed 6.21 s); **exits 77** (ctest *Skipped*, listed as NOT RUN in the matrix summary) both without a broker and without certificate material, so the CI run with no mTLS broker is green without passing silently |
+| `python3 scripts/ci/check_migration_gates.py` | TASK-511 / TASK-516 | **run, pass** at TASK-511: `== 0 failure(s)`, including the new gates 5–7 (§7.8.1). The README pin gate failed on the untouched tree (§1) and is green since this task corrected the pin line |
 | HIL TASK-512–TASK-515 | operator | **not run** — manual stages, see §7.1–7.4 |
 
 ### 7.6 What TASK-500 did run on the device (and what it did not)
@@ -993,6 +995,47 @@ Recorded at TASK-510: the suite **passes** (4 cases, 0 failures) against the
 broker command above, and **exits 77** both without a broker and without
 certificate material.
 
+### 7.8 TASK-511 — CI for the dual profiles
+
+The workflow `.github/workflows/build.yml` no longer holds the commands it
+runs; both jobs call a script under `scripts/ci/`, and the same scripts are the
+recorded local equivalent (`TESTING.md` §9). A local verification and a CI run
+therefore execute the same commands, and the workflow cannot drift away from
+what was verified here.
+
+| CI job | Runs | What it covers |
+| --- | --- | --- |
+| `build-esp32` | `scripts/ci/profile_builds.sh` | **both** product profiles from a fullclean tree, each in its own build directory and its own `sdkconfig`: `-DHQ_PROFILE=thingsboard` (the default, `defconfig/kitchen_led_controller.defconfig`) and `-DHQ_PROFILE=homeassistant` (`defconfig/kitchen_led_controller_ha.defconfig`). The profile→defconfig mapping lives in the script, so "every profile" cannot silently mean one of them (gate 6 of `check_migration_gates.py` asserts the mapping). The job runs on every push, pull request and dispatch, which covers — and exceeds — the defconfig and submodule-pointer changes D7 asks for |
+| `host-tests` | `scripts/ci/host_matrix.sh` | **every** host project below `tests/`, discovered from the tree rather than listed (14 projects, 26 CTest tests), each configured, built and run with `ctest`; then `server/scripts/test_pki.py`, `provision_ha_device.py --self-test` (TASK-508) and `generate_ha_payload.py --self-test` (TASK-509). `kconfiglib` is installed here as well (TASK-416), in a venv because the runner's `python3` is externally managed |
+| `host-tests` | `scripts/ci/check_migration_gates.py` | the source-level gates of §6, extended by this task: the host matrix is compared with the tree through `host_matrix.sh --list`, **both** profile closures are pinned (§7.8.1), and the workflow itself is checked for secret material and hardware-dependent steps |
+
+Broker-dependent suites keep their skip semantics inside the matrix: a test
+registered with `SKIP_RETURN_CODE 77` reports *Skipped*, which the matrix
+summary lists as **NOT RUN**. `tests/tb_application`'s broker suite runs in CI
+because the job starts `mosquitto` on `127.0.0.1:1884`;
+`tests/ha_application`'s product mTLS suite (§7.7) does **not** run there — CI
+has no operator certificate material — and the platform's own
+transport/discovery/last-will behaviour stays with the platform job
+(`platform/hq_platform/scripts/validate_broker_integration_tests.sh`), not
+duplicated here.
+
+#### 7.8.1 Recorded gates at TASK-511
+
+| Gate | Result | Evidence |
+| --- | --- | --- |
+| `bash scripts/ci/profile_builds.sh` (both profiles) | **run, pass** | `PASS: thingsboard -> …/kitchen_led_controller.bin (1151920 bytes)`, `PASS: homeassistant -> …/kitchen_led_controller.bin (1118976 bytes)`, `== PROFILE BUILD SUMMARY: 2 built, 0 failure(s)` |
+| `bash scripts/ci/host_matrix.sh` | **run, pass** — 14 projects, 26 CTest tests, 0 failures | per project: `lamp_control` 1, `app_config` 2, `app_state` 2, `device_identity` 1, `lamp_fs` 1, `mqtt_cfg` 2, `network_manager` 1, `network_manager/concurrency` 1, `tb_application` 3, `ha_application` 5, `ha_migration` 1, `wifi_provisioning_manager` 2, `ota_manager` 3, `factory_reset` 1; plus `PASS: PKI tooling tests` and both manufacturing self-tests |
+| The same matrix with `TB_IT_MQTT_URL` and `HQ_HA_IT_CERT_DIR` set | **run, pass** — 0 failures, nothing skipped | `ha_broker_integration_tests` **Passed 6.21 s** against the §7.7 listener and the operator certificate set (material outside the repository; no key printed) |
+| The same matrix without that material (the CI shape) | **run, pass** — 0 failures, 1 test **not run** | summary line `Not run (1 test(s), no broker or no operator material): - tests/ha_application: ha_broker_integration_tests` |
+| `python3 scripts/ci/check_migration_gates.py` | **run, pass** — `== 0 failure(s)` | includes the new gates 5–7 at the end of this task; the README pin gate that failed at §1 is now green because the pin line matches the gitlink `0ac5328b02ff` |
+| The GitHub workflow itself | **not run** — no GitHub runner in this environment | the workflow is static-checked (YAML parses; every command it runs was executed locally above; gate 7 asserts it holds no divergent copy, no secret and no device step) |
+| `flash`/`monitor`/`Backtrace:`/OTA HIL | **not run** | manual, device-dependent stages TASK-512–TASK-515; the workflow has no hardware step by design, and gate 7 fails if one is added |
+
+No secret material and no hardware-dependent step is in the workflow: gate 7
+rejects a private-key block, `HQ_HA_TOKEN`, the certificate-directory path,
+`/dev/tty*`, an `idf.py flash`/`monitor` invocation and `esptool` in the
+workflow file.
+
 ## 8. Open items this document hands to later tasks
 
 ### 8.1 Product tasks
@@ -1010,7 +1053,7 @@ certificate material.
 | Add `scripts/manufacturing/provision_ha_device.py` (D6) and the custody rules | TASK-508 |
 | Add the document migration generator, its host test and the backup/rollback procedure (R5) — **done**, see §8.3 | TASK-509 |
 | Add the product-level mTLS broker test incl. the D8 release — **done**, see §7.7 | TASK-510 |
-| Build both profiles in CI and pin both symbol closures | TASK-511 |
+| Build both profiles in CI and pin both symbol closures — **done**, see §7.8 | TASK-511 |
 
 ### 8.2 Platform tasks to raise (never edit the submodule)
 

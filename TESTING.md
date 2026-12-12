@@ -559,29 +559,63 @@ procedure and `docs/HA_MIGRATION_PLAN.md` §4.6b for the risks of the option.
 
 ## 9. Full Regression Command
 
-The following runs the full host matrix exactly as CI does, the platform
-suite, the source-level migration gates, and the target build:
+Everything CI does is a script in `scripts/ci/`, and the scripts are what you
+run locally: there is no second copy of the commands in the workflow. The only
+differences between a CI run and a local run are the material the environment
+provides (brokers, operator certificates) and the platform suite, which the
+product repository does not own.
 
 ```bash
 set -e
 cd ~/projects/hq_led_lamp
+source ../esp-idf/export.sh          # the profile builds below need it
 
-projects=(lamp_control app_config app_state device_identity lamp_fs mqtt_cfg \
-          network_manager network_manager/concurrency tb_application \
-          ha_application ha_migration wifi_provisioning_manager ota_manager \
-          factory_reset)
-for project in "${projects[@]}"; do
-  build_dir="build/host-tests/${project//\//_}"
-  cmake -S "tests/$project" -B "$build_dir"
-  cmake --build "$build_dir" --parallel
-  ctest --test-dir "$build_dir" --output-on-failure
-done
+# 1. Both product profiles, fullclean, one build directory per profile.
+#    (workflow job `build-esp32`: scripts/ci/profile_builds.sh)
+bash scripts/ci/profile_builds.sh
 
-cmake -S tests/tb_application -B /tmp/klc_tb_application_rgb \
-  -DCMAKE_C_FLAGS=-DCONFIG_KLC_LAMP_TYPE_RGB=1
-cmake --build /tmp/klc_tb_application_rgb
-ctest --test-dir /tmp/klc_tb_application_rgb --output-on-failure
+# 2. The host matrix: every project under tests/, discovered from the tree, plus
+#    the Python tooling checks. (workflow job `host-tests`:
+#    scripts/ci/host_matrix.sh)
+bash scripts/ci/host_matrix.sh
 
+# 3. The source-level migration gates (README pin vs gitlink, retired
+#    symbols, rollback symbol, single OSAL confirmation owner, host matrix vs
+#    the tree, both product profile closures, the workflow contract, the
+#    FreeRTOS timer-task stack floor).
+python3 scripts/ci/check_migration_gates.py
+```
+
+The host matrix is broker-aware instead of broker-dependent. Two suites are
+registered with `SKIP_RETURN_CODE 77` and report *Skipped* — listed as
+**NOT RUN** in the matrix summary, never as a pass — unless their environment
+exists:
+
+| Suite | Environment | In CI |
+| --- | --- | --- |
+| `tests/tb_application` → `tb_broker_integration_tests` | `TB_IT_MQTT_URL` (plaintext broker) | the workflow starts `mosquitto` on `127.0.0.1:1884`, so it **runs** |
+| `tests/ha_application` → `ha_broker_integration_tests` (TASK-510) | `HQ_HA_IT_CERT_DIR` + `HQ_HA_IT_BROKER_URL` (mTLS listener, operator certificates) | **not run**: no operator material in CI. The platform's own transport, discovery and last-will broker behaviour is covered by the pinned platform's job (`platform/hq_platform/scripts/validate_broker_integration_tests.sh`) |
+
+To run the product mTLS suite locally, start the listener of
+`docs/HA_MIGRATION_PLAN.md` §7.7 (it needs the `server.crt`/`server.key` of the
+operator set, so it stays outside the repository) and pass the material:
+
+```bash
+CERT_DIR=/home/dima/projects/hq_workspace/tmp/hq-mqtt-certs-20261209
+TB_IT_MQTT_URL=mqtt://127.0.0.1:1884 HQ_HA_IT_CERT_DIR="$CERT_DIR" \
+  bash scripts/ci/host_matrix.sh
+```
+
+Two checks of the matrix are not part of the workflow at all and are run only
+when the operator has the material: the mTLS broker suite above, and every
+on-target stage of sections 8 and 8.1. The serial/HIL checks (flash, monitor,
+`Backtrace:` grep, OTA confirmation) are **not run** by CI — no runner has a
+device — and they are recorded as not run, never as passed.
+
+The platform suite is the pinned platform's own gate, not the product's; it is
+run here against the same tree for a full local verification:
+
+```bash
 # platform suite; the defconfig path must be absolute (see section 3)
 cmake -S platform/hq_platform -B /tmp/hqp_build \
   -DHQ_DEFCONFIG=$PWD/platform/hq_platform/defconfig/posix.defconfig \
@@ -589,14 +623,11 @@ cmake -S platform/hq_platform -B /tmp/hqp_build \
 cmake --build /tmp/hqp_build --target tb_tests
 /tmp/hqp_build/tests/tb_tests
 
-# source-level migration gates (README pin, retired symbols, rollback symbol,
-# single OSAL confirmation owner, CI project list, product profile closure)
-python3 scripts/ci/check_migration_gates.py
-
-python3 server/scripts/test_pki.py
-
-source ../esp-idf-v5.5.4/export.sh
-idf.py fullclean && idf.py build
+# the RGB variant of the ThingsBoard application suite
+cmake -S tests/tb_application -B /tmp/klc_tb_application_rgb \
+  -DCMAKE_C_FLAGS=-DCONFIG_KLC_LAMP_TYPE_RGB=1
+cmake --build /tmp/klc_tb_application_rgb
+ctest --test-dir /tmp/klc_tb_application_rgb --output-on-failure
 ```
 
 On-target checks are separate and cannot be automated from this command:

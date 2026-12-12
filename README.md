@@ -128,7 +128,7 @@ standard flash/monitor loop).
 ## Platform submodule
 
 `platform/hq_platform` is pinned to commit
-`0726ba98255f27fa8146f57c6af58526cf85ea6e` (the same commit
+`0ac5328b02ff3ea0811a3b683c3668e54a5aba73` (the same commit
 `git submodule status` reports).  The platform provides the layered component
 tree this product builds against:
 
@@ -159,7 +159,9 @@ defconfig/           kitchen_led_controller.defconfig and
                      profiles the root project selects with HQ_PROFILE
 cmake/               klc_validate.cmake — product board and pin validation
 platform/hq_platform Git submodule — OSAL, HAL, Wi-Fi, MQTT, ThingsBoard
-scripts/ci/          CI-side repository gates (source-level migration checks)
+scripts/ci/          CI-side scripts, and what a local run uses: the two
+                     profile builds, the host matrix, the source-level
+                     migration gates
 scripts/thingsboard/ ThingsBoard helpers: provisioning, claiming, OTA deploy,
                      device reset, payload generation, REST client
 scripts/manufacturing/, scripts/server/
@@ -168,9 +170,9 @@ scripts/manufacturing/, scripts/server/
                      there today
 server/              Local ThingsBoard Docker Compose stack; its helper
                      scripts live in server/scripts/
-tests/               Host-side unit and integration tests (12 CMake projects
-                     in the CI matrix) plus the on-target scripts under
-                     tests/ota and the opt-in ThingsBoard suite
+tests/               Host-side unit and integration tests (14 CMake projects,
+                     every one of them in the CI matrix) plus the on-target
+                     scripts under tests/ota and the opt-in ThingsBoard suite
 CMakeLists.txt       Root project
 partitions.csv       OTA-capable partition table
 sdkconfig.defaults   WROOM-32D build defaults

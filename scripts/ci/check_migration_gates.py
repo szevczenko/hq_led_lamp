@@ -10,11 +10,12 @@ source-level ones a build cannot see:
 2. no retired schema/API/path symbol is left in a product file,
 3. the OTA rollback symbol is enabled in all three board profiles,
 4. the OSAL is the only owner of the boot confirmation,
-5. every host test project in the tree is listed in the CI workflow,
-6. the product profile the root project builds still requests the whole
-   component closure that exists in the pinned platform,
-7. the CI workflow builds the configured profile and installs the tooling both
-   jobs need,
+5. the CI host matrix (``scripts/ci/host_matrix.sh``) covers every host test
+   project in the tree,
+6. both product profiles the tree ships keep the component closure that exists
+   in the pinned platform,
+7. the CI workflow delegates its work to ``scripts/ci/`` and contains neither
+   secret material nor a hardware-dependent step,
 8. the Home Assistant profile keeps the OTA download/apply path out (D3 = (c)
    defer) while keeping the rollback symbol and the integration-neutral boot
    confirmation,
@@ -44,6 +45,12 @@ DEFAULT_PROFILE = "defconfig/kitchen_led_controller.defconfig"
 # (and with it `tb_ota_manager`) out, and still carry the bootloader rollback
 # symbol that the OSAL-owned confirmation relies on.
 HA_PROFILE = "defconfig/kitchen_led_controller_ha.defconfig"
+
+# The two CI scripts the workflow calls. They are also what a developer runs
+# locally (TESTING.md §9), so the gates below check the scripts, not a copy of
+# their content inside the workflow.
+PROFILE_BUILDS_SCRIPT = "scripts/ci/profile_builds.sh"
+HOST_MATRIX_SCRIPT = "scripts/ci/host_matrix.sh"
 
 # Symbols the HA profile must keep disabled; each one would bring an OTA
 # download/apply path back into an image that has no update trigger.
@@ -124,30 +131,76 @@ EXCLUDED_PATHS = (
     ":(exclude)tests/ha_migration/ha_migration_test.c",
 )
 
-# The product profile must keep the closure the product code needs: a symbol
+# The product profiles must keep the closure the product code needs: a symbol
 # the Kconfig graph silently drops would otherwise surface as a link error or
 # as a missing feature rather than as a configuration error.
-REQUIRED_PROFILE_SYMBOLS = (
-    "CONFIG_HQ_PLATFORM_ESP=y",
-    "CONFIG_HQ_OSAL=y",
-    "CONFIG_HQ_STORAGE=y",
-    "CONFIG_HQ_APP_SERVICES=y",
-    "CONFIG_HQ_HAL=y",
-    "CONFIG_HQ_INPUT=y",
-    "CONFIG_HQ_WIFI=y",
-    "CONFIG_HQ_MONGOOSE=y",
-    "CONFIG_HQ_NET=y",
-    "CONFIG_HQ_NET_WIFI=y",
-    "CONFIG_HQ_MQTT=y",
-    "CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y",
-    "CONFIG_HQ_WIFI_PROVISIONING=y",
-    "CONFIG_HQ_INTEGRATION_THINGSBOARD=y",
-    "CONFIG_HQ_THINGSBOARD=y",
-    "CONFIG_HQ_APP_GATE_NETWORK=y",
-    "CONFIG_HQ_APP_GATE_PROVISIONING=y",
-    "CONFIG_HQ_APP_GATE_TLS=y",
-    "CONFIG_HQ_APP_GATE_SYNC=y",
-)
+#
+# TASK-511 pins both profiles, not only the default one: the two images are
+# built by the same CI job, so a profile that stops requesting a component the
+# product code uses would otherwise fail as a link error in one image only, and
+# only when someone builds that profile. The closures differ in exactly the
+# integration: the ThingsBoard profile needs its integration, its application
+# layer and the SYNC gate, the Home Assistant profile needs `hq_homeassistant`
+# (which the product's `ha_application` reaches through the `hq_integration`
+# contract) and no SYNC gate - HQ_APP_GATE_SYNC depends on HQ_THINGSBOARD,
+# which this profile does not build, and D5 keeps the fail-off default instead.
+PROFILE_SYMBOL_CLOSURES = {
+    DEFAULT_PROFILE: (
+        "CONFIG_HQ_PLATFORM_ESP=y",
+        "CONFIG_HQ_OSAL=y",
+        "CONFIG_HQ_STORAGE=y",
+        "CONFIG_HQ_APP_SERVICES=y",
+        "CONFIG_HQ_HAL=y",
+        "CONFIG_HQ_INPUT=y",
+        "CONFIG_HQ_WIFI=y",
+        "CONFIG_HQ_MONGOOSE=y",
+        "CONFIG_HQ_NET=y",
+        "CONFIG_HQ_NET_WIFI=y",
+        "CONFIG_HQ_MQTT=y",
+        "CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y",
+        "CONFIG_HQ_WIFI_PROVISIONING=y",
+        "CONFIG_HQ_INTEGRATION_THINGSBOARD=y",
+        "CONFIG_HQ_THINGSBOARD=y",
+        "CONFIG_HQ_APP_GATE_NETWORK=y",
+        "CONFIG_HQ_APP_GATE_PROVISIONING=y",
+        "CONFIG_HQ_APP_GATE_TLS=y",
+        "CONFIG_HQ_APP_GATE_SYNC=y",
+    ),
+    HA_PROFILE: (
+        "CONFIG_HQ_PLATFORM_ESP=y",
+        "CONFIG_HQ_OSAL=y",
+        "CONFIG_HQ_STORAGE=y",
+        "CONFIG_HQ_APP_SERVICES=y",
+        "CONFIG_HQ_HAL=y",
+        "CONFIG_HQ_INPUT=y",
+        "CONFIG_HQ_WIFI=y",
+        "CONFIG_HQ_MONGOOSE=y",
+        "CONFIG_HQ_NET=y",
+        "CONFIG_HQ_NET_WIFI=y",
+        "CONFIG_HQ_MQTT=y",
+        "CONFIG_HQ_MQTT_BACKEND_MONGOOSE=y",
+        "CONFIG_HQ_WIFI_PROVISIONING=y",
+        "CONFIG_HQ_INTEGRATION_HOMEASSISTANT=y",
+        "CONFIG_HQ_HOMEASSISTANT=y",
+        "CONFIG_HQ_APP_GATE_NETWORK=y",
+        "CONFIG_HQ_APP_GATE_PROVISIONING=y",
+        "CONFIG_HQ_APP_GATE_TLS=y",
+        # D5: no desired-state synchronization under Home Assistant, so the
+        # SYNC gate is out of the closure - and must stay out, because the
+        # symbol depends on HQ_THINGSBOARD.
+        "# CONFIG_HQ_APP_GATE_SYNC is not set",
+    ),
+}
+
+# The profile selection variable of D7. The root CMakeLists.txt resolves it to
+# a defconfig and the ESP job passes it per profile (scripts/ci/profile_builds.sh
+# maps the profile name to its defconfig, so the mapping exists in one place
+# only).
+PROFILE_SELECTION_VARIABLE = "HQ_PROFILE"
+
+# Profile name -> defconfig of the ESP job. Read from the script so the gate
+# follows the same single source the workflow calls.
+PROFILE_BUILD_NAMES = ("thingsboard", "homeassistant")
 
 PLATFORM_COMPONENTS = (
     "hq_osal", "hq_hal", "hq_storage", "hq_app_services", "hq_input",
@@ -201,6 +254,18 @@ class Gates:
 
     def read(self, relative: str) -> str:
         return (self.root / relative).read_text(encoding="utf-8")
+
+    def executable_workflow(self) -> str:
+        """The workflow without its comment lines.
+
+        The gates below ask whether the workflow *does* something (runs a
+        script, or holds a copy of a command) - not whether it mentions it. Its
+        comments name the scripts and the checks on purpose, to say where they
+        run, so only the executable lines count.
+        """
+        return "\n".join(
+            line for line in self.read(".github/workflows/build.yml").splitlines()
+            if not line.lstrip().startswith("#"))
 
     def grep(self, pattern: str, *roots: str) -> str:
         return self.git("grep", "-I", "-n", "-E", pattern, "--", *roots)
@@ -264,30 +329,66 @@ class Gates:
 
     # -- gate 5 -----------------------------------------------------------
     def gate_host_projects(self) -> None:
+        """The host matrix script covers every host project in the tree."""
         disk = {str(path.parent.relative_to(self.root / "tests"))
                 for path in (self.root / "tests").rglob("CMakeLists.txt")}
-        workflow = self.read(".github/workflows/build.yml")
-        block = re.search(r"projects=\((.*?)\n\s*\)", workflow, re.S)
-        listed = set(block.group(1).split()) if block else set()
-        self.check(bool(listed), "the CI workflow lists host test projects")
-        missing = sorted(disk - listed)
-        extra = sorted(listed - disk)
+        script = self.read(HOST_MATRIX_SCRIPT)
+        self.check("discover_projects" in script,
+                   f"{HOST_MATRIX_SCRIPT} discovers the projects from the tree")
+        # The script has to *discover* the projects, so the gate proves that its
+        # discovery and the tree agree instead of trusting a list: it asks the
+        # script itself (`--list`) and compares the answer with the tree.
+        listed = subprocess.run(
+            ["bash", HOST_MATRIX_SCRIPT, "--list"], cwd=self.root, check=False,
+            capture_output=True, text=True)
+        found = set(listed.stdout.split())
+        self.check(listed.returncode == 0 and bool(found),
+                   f"{HOST_MATRIX_SCRIPT} --list returns the host projects",
+                   listed.stderr)
+        missing = sorted(disk - found)
         self.check(not missing,
-                   f"CI runs every host test project ({len(disk)} in tree)",
-                   "not listed: " + ", ".join(missing))
-        self.check(not extra, "CI lists no host project that does not exist",
-                   "not in tree: " + ", ".join(extra))
+                   f"the host matrix runs every host test project "
+                   f"({len(disk)} in tree)",
+                   "not discovered: " + ", ".join(missing))
+
+        workflow = self.executable_workflow()
+        self.check(HOST_MATRIX_SCRIPT in workflow,
+                   f"the workflow runs {HOST_MATRIX_SCRIPT} instead of an "
+                   "inlined project list")
 
     # -- gate 6 -----------------------------------------------------------
     def gate_profile(self) -> None:
         self.check(DEFAULT_PROFILE in self.read("CMakeLists.txt"),
                    f"the root project builds {DEFAULT_PROFILE}")
-        profile = self.read(DEFAULT_PROFILE)
-        missing = [symbol for symbol in REQUIRED_PROFILE_SYMBOLS
-                   if symbol not in profile]
-        self.check(not missing,
-                   "the product profile keeps its component closure",
-                   "\n".join(f"missing: {symbol}" for symbol in missing))
+        self.check(HA_PROFILE in self.read("CMakeLists.txt"),
+                   f"the root project builds {HA_PROFILE}")
+        root_cmake = self.read("CMakeLists.txt")
+        self.check(PROFILE_SELECTION_VARIABLE in root_cmake,
+                   f"the root project selects the profile with "
+                   f"{PROFILE_SELECTION_VARIABLE}")
+
+        # Both closures, through the script that builds both profiles: the
+        # mapping profile -> defconfig must name both defconfigs, so building
+        # "every profile" cannot silently mean only one of them.
+        builds = self.read(PROFILE_BUILDS_SCRIPT)
+        for profile in PROFILE_BUILD_NAMES:
+            self.check(re.search(rf"\[\s*{profile}\s*\]=", builds) is not None,
+                       f"{PROFILE_BUILDS_SCRIPT} maps the '{profile}' profile "
+                       "to a defconfig")
+            self.check(re.search(rf"\[\s*{profile}\s*\]=\"?\S*defconfig/"
+                                 rf"kitchen_led_controller[^\"]*\"?", builds)
+                       is not None,
+                       f"{PROFILE_BUILDS_SCRIPT} names the '{profile}' defconfig")
+        for defconfig in (DEFAULT_PROFILE, HA_PROFILE):
+            self.check(defconfig in builds,
+                       f"{PROFILE_BUILDS_SCRIPT} builds {defconfig}")
+
+        for profile, symbols in PROFILE_SYMBOL_CLOSURES.items():
+            text = self.read(profile)
+            missing = [symbol for symbol in symbols if symbol not in text]
+            self.check(not missing,
+                       f"the profile {profile} keeps its component closure",
+                       "\n".join(f"missing: {symbol}" for symbol in missing))
 
         kconfig = self.read("platform/hq_platform/cmake/hq_components.cmake")
         unknown = [name for name in PLATFORM_COMPONENTS
@@ -299,35 +400,63 @@ class Gates:
 
     # -- gate 7 -----------------------------------------------------------
     def gate_ci_workflow(self) -> None:
+        """The workflow delegates to scripts/ci and stays secret/hardware free."""
         workflow = self.read(".github/workflows/build.yml")
-        self.check("idf.py build" in workflow,
-                   "the ESP job builds the configured profile")
-        self.check("fullclean" in workflow,
-                   "the ESP job builds from a clean tree")
-        self.check("HQ_DEFCONFIG" not in workflow,
+        executable = self.executable_workflow()
+
+        self.check(PROFILE_BUILDS_SCRIPT in executable,
+                   f"the ESP job runs {PROFILE_BUILDS_SCRIPT} instead of an "
+                   "inlined single-profile build")
+        self.check("idf.py build" not in executable,
+                   "the ESP job holds no divergent copy of the profile build")
+        self.check("HQ_DEFCONFIG" not in executable,
                    "the ESP job does not override the product defconfig")
         self.check("kconfiglib" in workflow,
                    "the ESP job installs kconfiglib for the profile generator")
         host_job = workflow.split("host-tests:", 1)
         self.check(len(host_job) == 2 and "kconfiglib" in host_job[1],
                    "the host job installs kconfiglib, which the platform "
-                   "configure step requires")
-        self.check("server/scripts/test_pki.py" in workflow,
-                   "the host job runs the PKI tests")
-        self.check("provision_ha_device.py --self-test" in workflow,
-                   "the host job runs the D6 provisioning self-test")
-        # TASK-509: the data-migration generator is gated the same way, and the
-        # fixtures it emits are the ones tests/ha_migration feeds to the real C
-        # validators, so the whole migration document set is validated on every
-        # change without a device.
-        self.check("generate_ha_payload.py --self-test" in workflow,
-                   "the host job runs the migration generator self-test")
+                   "configure step requires (TASK-416)")
+
+        # The Python checks live in the host matrix script, which the workflow
+        # calls; they are asserted there rather than copied into the workflow.
+        matrix = self.read(HOST_MATRIX_SCRIPT)
+        for check, what in (
+                ("server/scripts/test_pki.py", "the PKI tests"),
+                ("provision_ha_device.py", "the D6 provisioning self-test"),
+                ("generate_ha_payload.py", "the migration generator self-test"),
+        ):
+            self.check(check in matrix,
+                       f"the host matrix runs {what}")
+            self.check(check not in executable,
+                       f"the workflow does not duplicate {what}")
+
         fixtures = self.root / "tests" / "ha_migration" / "fixtures"
         missing_fixtures = [name for name in HA_MIGRATION_FIXTURES
                             if not (fixtures / name).is_file()]
         self.check(not missing_fixtures,
                    "the migration fixtures exist for the host test",
                    "missing: " + ", ".join(missing_fixtures))
+
+        # Neither secret material nor a hardware-dependent step may reach the
+        # workflow: the CI has no device and no operator certificates, so a step
+        # that needs them could only fail (or, worse, pass on a checked-in key).
+        secret_patterns = (
+            ("private key block", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+            ("HA long-lived token", r"HQ_HA_TOKEN"),
+            ("certificate material path", r"hq-mqtt-certs"),
+            ("serial device", r"/dev/tty(USB|ACM)"),
+            ("flash step", r"\bidf\.py\b[^\n]*\bflash\b"),
+            ("monitor step", r"\bidf\.py\b[^\n]*\bmonitor\b"),
+            ("esptool invocation", r"\besptool(\.py)?\b"),
+        )
+        for name, pattern in secret_patterns:
+            hits = [f"{number}:{line.strip()}"
+                    for number, line in enumerate(workflow.splitlines(), 1)
+                    if re.search(pattern, line)]
+            self.check(not hits,
+                       f"the workflow has no {name}",
+                       "\n".join(hits))
 
     # -- gate 8 -----------------------------------------------------------
     def gate_ha_profile_ota(self) -> None:
