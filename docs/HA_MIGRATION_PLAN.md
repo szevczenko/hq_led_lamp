@@ -1103,10 +1103,11 @@ recorded, and no log line contains one.
 | Broker / HA API | `mqtts://home-assistance.local:8884` (verified mTLS, `skip_verify=false`); HA API `http://home-assistance.local:8123` answered `200` for `/api/` |
 
 Entry state: the board was found running the **ThingsBoard** image against the
-migrated HA documents (the TASK-515 same-tree rollback build), so the three
-discovery entities existed but read `unavailable`. The HA-profile build was
-re-flashed before any registration claim was made; §7.1a already records the
-image/document mismatch direction "old image, new documents" (R5).
+migrated HA documents at that time, so the three discovery entities existed but
+read `unavailable`. The HA-profile build was re-flashed before any registration
+claim was made; §7.1a already records the image/document mismatch direction
+"old image, new documents" (R5). The same mismatch state was re-entered
+deliberately by TASK-515's path (B) and is recorded there (§7.4a).
 
 #### 7.2a.1 Registration and availability (513.1, 513.2)
 
@@ -1534,6 +1535,290 @@ never energized while the broker is unreachable (§7.3a.2–7.3a.4: `light` is
 | 515.4 | The device ends in the agreed final state (HA profile re-flashed, or TB profile per the operator's choice) and the state is recorded | operator statement + log |
 | 515.5 | The procedure and its exact commands are added to this document (§8.3) with no secret and no backup dump committed | this document + `git status` showing no dump |
 
+### 7.4a TASK-515 acceptance record — executed on the target (2026-12-12)
+
+The drill **ran** on the attached board, in this order: **(A)** the TASK-512
+backup restore, which brought the pre-migration image and the original
+ThingsBoard documents back **bit for bit** but could not complete the verified
+handshake; then **(B)** the ThingsBoard-profile build from the same tree, which
+is the same-tree rollback criterion 515.3 is about and which fails on the tree's
+tracked configuration and passes after a one-symbol A/B; then the return to the
+HA profile. 515.1 therefore names **both** paths. The device ends on the HA
+profile built from the tree's tracked defaults.
+
+#### Baseline (515.1 prerequisite)
+
+| Item | Value |
+| --- | --- |
+| Parent HEAD | `f354ff1bb8ad0641cb9c34a5df5920287b4927a5` (TASK-514) |
+| Gitlink / submodule | `160000 0ac5328b02ff3ea0811a3b683c3668e54a5aba73` / `0ac5328b02ff` |
+| Worktrees | submodule clean before and after (`git status --porcelain` empty); the parent's only change is this document |
+| Board | ESP32-D0WD-V3 rev v3.0, 4 MiB, MAC `c0:49:ef:e8:24:b8`, `/dev/ttyUSB1`, esptool v4.14.0, ESP-IDF v5.5.5 |
+| Device state before the drill | HA profile `built=Dec 12 2026 06:27:44`, storage sha256 `a5e400fe562ab5ab…` — the accepted TASK-514 end state |
+| Evidence directory | `/home/dima/projects/hq_workspace/backups/klc-515c-20261212T054004Z/` — operator-local, outside the repository, **not** committed |
+
+Pre-drill read-back of the state the drill started from (`baseline.txt`,
+`c_pre_hashes.txt`): `storage` (0x3A0000) `a5e400fe562ab5ab…` and `otadata`
+(0x10000) `8ba3b110139f4544…` — the same two values TASK-512 wrote and the
+TASK-514 run left in place, so the drill started from the accepted state rather
+than from whatever the board happened to hold. The TASK-512 backup set was
+verified before use: `sha256sum -c SHA256SUMS` → 4 × `OK`
+(`c_b512_verify.txt`). The pre-migration `ota_0`/`ota_1` slots were already
+proven by path (A) in §8.3.7a and were not re-read here.
+
+#### Path (A) — restore the TASK-512 backups (executed)
+
+Exactly §8.3.7 (A) — all four regions, nothing skipped:
+
+```bash
+B512=/home/dima/projects/hq_workspace/backups/klc-20261212T013322Z
+cd "$B512" && sha256sum -c SHA256SUMS
+cd /home/dima/projects/hq_workspace/hq_led_lamp
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    --before default_reset --after hard_reset write_flash \
+    --flash_mode dio --flash_size 4MB --flash_freq 40m \
+    0x20000  "$B512/klc_ota_0.bin" \
+    0x1E0000 "$B512/klc_ota_1.bin" \
+    0x3A0000 "$B512/klc_storage.bin" \
+    0x10000  "$B512/klc_otadata.bin"
+python3 /tmp/klc515_capture.py /dev/ttyUSB1 "$EVID/a_restored_boot.log" 55
+```
+
+**Restore itself: pass.** All four regions wrote (`4 ×` `Hash of data verified.`,
+`a_restore_write.log`: `0x20000` 1835008 B, `0x1E0000` 1835008 B, `0x3A0000`
+393216 B, `0x10000` 8192 B) and the board booted the exact pre-migration image
+with the original ThingsBoard documents (`a_restored_boot.log`):
+
+```
+Firmware: title=kitchen_led_controller version=0.1.1 partition=ota_0 built=Dec 12 2026 02:26:28 idf=v5.5.5
+mqtt_cfg: loaded mqtt.json hostname=home-assistance.local port=8883 client_id=klc-kitchen-99 auth_mode=3 tls_mode=mqtts ca=/cert/ca.crt
+[tb] ThingsBoard client initialized
+```
+
+`built=… 02:26:28` is the stamp §7.1a records as the pre-migration `ota_0`, so
+the return path restores the previous firmware bit-for-bit rather than an
+approximation of it, and the document set came back as `port=8883` (not the HA
+`8884`) — the R5 mismatch direction did not occur.
+
+**Reconnect: fail** (`a_restored_boot.log`, 5 bounded retries then parked):
+
+```
+mongoose.c:20774:mg_tls_err    6 X509 - Certificate verification failed, e.g. CRL, CA or signature check failed
+mongoose.c:2624:mg_error       6 58 TLS handshake: -0x2700
+[ERROR]: ev_handler: ERROR session=… err=TLS handshake: -0x2700
+[WARNING]: [tb] ThingsBoard connection attempt failed reason=2
+Verified TLS connect failed: -13 (connect_failed) (output forced off, ThingsBoard session blocked)
+tls --tls-failed(mqtt)--> safe-off (session 1)
+```
+
+So path (A) satisfies the restore half of 515.2 and not the reconnect half. The
+machine behaved correctly with the failure: verified-then-rejected, no plaintext
+fallback, output forced off, bounded retries (R3 intact).
+
+#### Path (B) — the same-tree ThingsBoard-profile build (executed)
+
+§8.3.7 (B) minus the factory reset (not needed: the documents were restored by
+path (A)). The build got its **own** build directory and its own `sdkconfig`, so
+the HA image and the tree's `sdkconfig` were never disturbed by the drill:
+
+```bash
+source /home/dima/projects/esp-idf/export.sh
+cd /home/dima/projects/hq_workspace/hq_led_lamp
+idf.py -B build/tb515 -DSDKCONFIG=build/tb515/sdkconfig -DHQ_PROFILE=thingsboard fullclean
+idf.py -B build/tb515 -DSDKCONFIG=build/tb515/sdkconfig -DHQ_PROFILE=thingsboard build
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    --before default_reset --after hard_reset write_flash \
+    --flash_mode dio --flash_size 4MB --flash_freq 40m \
+    0x20000 build/tb515/kitchen_led_controller.bin
+python3 /tmp/klc515_capture.py /dev/ttyUSB1 "$EVID/c_boot_tb_tracked.log" 45
+```
+
+That image is the profile at the tree's **tracked** configuration
+(`c_sdkconfig_tb_tracked.sdkconfig`: `CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384`,
+`CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y`), 1151920 B, `c_image_tb_tracked.bin`
+`f98e27e188002954…`.
+
+**Result: the same failure as path (A)** (`c_boot_tb_tracked.log`) —
+`X509 - Certificate verification failed` / `-0x2700` / `Verified TLS connect
+failed: -13` → `safe-off`, five retries. So the rollback target is *not*
+demonstrated by the tracked default configuration on this board, and the failure
+is not a property of the pre-migration image either.
+
+#### The discriminator — a controlled A/B on the same tree, documents and board
+
+Path (A) and the tree-default path (B) failed identically, so the difference had
+to be configuration. One probe build was made, differing from
+`c_sdkconfig_tb_tracked.sdkconfig` in **exactly one symbol** (`diff` of the two
+generated configs = 2 lines, one symbol):
+
+| Build | `CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN` | Boot result |
+| --- | --- | --- |
+| pre-migration `ota_0`, path (A) | 16384 | `X509 - Certificate verification failed`, `-0x2700`, `safe-off` |
+| same tree, tracked default (`built=06:40:24`) | 16384 | **same failure** (`c_boot_tb_tracked.log`) |
+| same tree, probe (`built=06:42:44`) | 4096 | **connects, syncs, `ONLINE`** (`c_boot_tb_4096.log`) |
+
+The probe build appended one line to an **untracked copy** of the defaults
+(`/tmp/klc515c_defaults_4096`, passed as `-DSDKCONFIG_DEFAULTS`); no tracked file
+was edited and `sdkconfig.defaults` still carries no such line:
+
+```bash
+printf 'CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=4096\n' >> /tmp/klc515c_defaults_4096
+idf.py -B build/tb515_4096 -DSDKCONFIG=build/tb515_4096/sdkconfig \
+    -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;/tmp/klc515c_defaults_4096" \
+    -DHQ_PROFILE=thingsboard fullclean
+idf.py -B build/tb515_4096 -DSDKCONFIG=build/tb515_4096/sdkconfig \
+    -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;/tmp/klc515c_defaults_4096" \
+    -DHQ_PROFILE=thingsboard build
+```
+
+Same tree, same restored documents, same board and broker; the build stamp and
+that one symbol are the only differences. The evidence points at **mbedTLS
+buffer headroom**, not at trust: the tree sets
+`CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y` (`OUT`=4096) with variable buffer
+length off, so the 16384 B `IN` buffer is reserved up front before the
+verification work. The broker's chain is two certificates of ~2 KB each
+(`server.crt` 1838 B, `ca.crt` 2037 B in the operator certificate set), so a
+4096 B `IN` buffer is sufficient at this MTU while a 16384 B one costs 12 KiB
+more on a frame that is already the largest in the profile. mbedTLS reports the
+refusal as a *verification* failure rather than as an allocation error, which is
+why it reads like a trust problem; a debug build of the same profile in the
+drill's earlier evidence set
+(`backups/klc-515-20261212T040548Z/b_diag_debug.log`) surfaced the honest
+variant once — `X509 - Allocation of memory failed`, `-0x2880` — and the probe
+connects with the unchanged CA at `/cert/ca.crt`, the only trust input the
+profile has.
+
+What this record does **not** claim: the exact allocation that fails was not
+instrumented, and no product source was changed to find it. The A/B is an
+observation about one configuration symbol, which is enough to attribute the
+failure and not enough to name the fix. The HA profile is unaffected because it
+never takes the `mqtt_cfg_connect()` path at all — it hands the handshake to the
+platform integration on the Mongoose transport (§4.6, TASK-504B), and §7.4a's
+final boot proves the 16384 B default is fine for the image the device ends on.
+
+`CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=4096` was **not adopted**: it is the A/B
+probe only. `sdkconfig.defaults`, every tracked file and the tree's `sdkconfig`
+are unchanged by the drill.
+
+#### Path (B) on the probe configuration — the behaviour 515.3 asks for
+
+On `c_boot_tb_4096.log` (`built=06:42:44`, same restored documents):
+
+```
+[tb] ThingsBoard client initialized
+[tb] Connected to ThingsBoard
+Verified TLS connected with validated identity; ThingsBoard session initialization allowed
+[tb_app] sync source=client
+[tb_app] applied complete valid desired state: power=off brightness=45
+sync --sync-complete(integration)--> online (session 1)
+```
+
+RPC and the shared-attribute channel through the ThingsBoard REST API
+(`c_rpc_tb_4096_twoway.txt`; the device answers on `v1/devices/me/...`). The
+starting state came from the restore, so `brightness` was already the value the
+first request carried — the movement in the table is the output (`pwm_duty`),
+and the shared-attribute writes then move `brightness` as well:
+
+| Call | Result |
+| --- | --- |
+| start | telemetry `power=false` / `brightness=45` / `pwm_duty=0` |
+| `setPower {power:true}` | `success:true`, `applied.output_active:true`, telemetry `power=true` / `pwm_duty=4500` |
+| `setBrightness {brightness:45}` | `success:true`, `desired == applied` (→ `pwm_duty=4500`, unchanged because the value was already held) |
+| `getState` | `success:true`, `desired == applied` with power/brightness/RGB all reported |
+| `setPower {power:false}` | `success:true`, telemetry `power=false` / `pwm_duty=0` |
+| shared `{power:true,brightness:25}` | device applied it: telemetry `power=true` / `brightness=25` / `pwm_duty=2500` |
+| shared `{power:false,brightness:45}` | device applied it: telemetry `power=false` / `brightness=45` / `pwm_duty=0` |
+
+An earlier probe boot in the same drill (`c_rpc_tb_4096.txt`) started at
+`brightness=60` and moved it by command — `setBrightness {brightness:30}` →
+`brightness=30` / `pwm_duty=6000→3000` — so the brightness path is proven
+with a real change, not only with a value that was already in place.
+
+That is connect + desired-state sync + RPC + the one-way shared-attribute
+channel, end to end. **Criterion 515.3 passes for the same-tree rollback, on the
+configuration the A/B identifies.** The tree's tracked default configuration
+does not pass it (above).
+
+#### Final state (515.4)
+
+The operator's choice is the **HA profile** (§8.3.7a: it is the migration
+target), so the device was returned to it from the tree's tracked defaults and
+the pre-drill HA volume:
+
+```bash
+cd /home/dima/projects/hq_workspace/hq_led_lamp
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    --before default_reset --after no_reset write_flash \
+    --flash_mode dio --flash_size 4MB --flash_freq 40m \
+    0x3A0000 "$EVID/c_pre_storage.bin"      # the HA volume read back before the drill
+idf.py flash -p /dev/ttyUSB1                # the HA image, already built from tracked defaults
+```
+
+`idf.py` was used without `fullclean`, so the image flashed is the TASK-514
+image the drill started from; it was also copied to `c_final_ha_image.bin`
+(`0bf5ea2bc94a649e…`, 1118992 B) and the slot prefix was compared byte for byte
+after the read-back ("prefix equal: True"). The drill's probe build directories
+(`build/tb515`, `build/tb515_4096`) were removed before the last gate run, so the
+final `idf.py flash` / `monitor` pair is the repository's configured check on the
+tree's own `build/` directory with no probe artifact in it — an earlier rerun with
+those directories still present made `idf_monitor` report
+`WARNING: Checksum mismatch between flashed and built applications`, which is the
+extra ELF directories confusing its lookup, not a device fault. Final read-back
+(`SHA256SUMS.final`):
+
+| Item | Value |
+| --- | --- |
+| `ota_0` (0x20000) | `1833b29b2387a721…` — prefix `0bf5ea2bc94a649e…` equals the built image (checked again after the last flash: identical) |
+| `otadata` (0x10000) | `8ba3b110139f4544…` — identical to the pre-drill and TASK-512 values (`ota_0` selected, entry `[0]` valid) |
+| `storage` (0x3A0000) | `a5e400fe562ab5ab…` — identical to the pre-drill and TASK-512 volume |
+| Build | `built=Dec 12 2026 06:27:44`, HA profile, tracked defaults (`CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384`) |
+| Boot (`c_final_ha_boot.log`, `c_gate_monitor.log`) | `Home Assistant session documents loaded: … endpoint='mqtts://home-assistance.local:8884' (verified TLS only)`; `availability last will … -> offline`; 3 discovery documents; `fail-off released for external verified session`; `online (session 1)` |
+| Configured gate | the repository's exact command (`idf.py flash -p /dev/ttyUSB1`, 1-minute `idf.py monitor`, `! grep -q 'Backtrace:'`) → **exit 0**, 0 `Backtrace:` lines |
+| Home Assistant API (`c_final_ha_state.txt`) | `binary_sensor.klc_kitchen_99_online` = `on`, `light.klc_kitchen_99_light` = `off` (D5), `sensor.klc_kitchen_99_uptime` reporting; `light.turn_on` → `on`, `light.turn_off` → `off` — the HA control round-trip works on the returned image |
+| R7 transient, observed again | the first `/api/states` read immediately after the final flash returned `unavailable` for all three entities and the `uptime` sensor carried the *pre-flash* value; one state publication later (the device's nap interval) every entity was live. This is the §4.4/R7 non-retained-state gap §7.3a.6 recorded, not a failure of this drill |
+
+#### Gates re-run after the drill (host matrix, builds, source gates)
+
+| Gate | Result |
+| --- | --- |
+| `bash scripts/ci/host_matrix.sh` | **run, pass** — `14 project(s), 26 ctest test(s), 0 failure(s)`; the only *not run* is `ha_broker_integration_tests` (no mTLS broker in this shape), as §7.8.1 documents |
+| `bash scripts/ci/profile_builds.sh` | **run, pass** — `2 built, 0 failure(s)`: thingsboard 1151920 B, homeassistant 1118992 B, both from their own clean build directories |
+| `python3 scripts/ci/check_migration_gates.py` | **run, pass** — `== 0 failure(s)` |
+
+No secret appears in this record or in the evidence text: the drill printed no
+token and no key, and every text artifact in the evidence directory was scanned
+for `PRIVATE KEY`, `client.key`, `password`, a `tb_…` API key and a `Bearer …`
+JWT (the only matches are a wpa_supplicant *source-file name*,
+`ext_password.c`). The ThingsBoard API work read the tenant credentials from a
+process environment variable, not from a command line. The binary artifacts in
+that directory are firmware slots and storage volumes, which carry the device
+private key and token by nature — they stay outside the repository and are
+recorded by size and hash only. `git status --porcelain` shows this document as
+the single change and the submodule clean; no dump, image or log was added.
+
+#### Criteria
+
+| # | Criterion | Result |
+| --- | --- | --- |
+| 515.1 | The rollback path is named explicitly | **pass** — both: (A) the TASK-512 backup restore and (B) the same-tree ThingsBoard-profile build |
+| 515.2 | The restored firmware boots and reconnects to ThingsBoard with the original documents | **split** — the restore half **passes** (previous firmware bit-for-bit, original `port=8883` documents in place); the reconnect half **fails** on path (A) and on a fresh build of the tree's tracked defaults, identically, so the cause is the profile's configuration on this board and not the migration (A/B above) |
+| 515.3 | Path (b): connect, desired-state sync and RPC still work | **pass on the probe configuration** — connect + `sync source=client` + `ONLINE`, four RPC round-trips and two shared-attribute syncs; **fails on the tracked default configuration** (`-0x2700`, `safe-off`) |
+| 515.4 | The device ends in the agreed final state, recorded | **pass** — HA profile from tracked defaults, hashes above, gate exit 0, HA entities and control round-trip verified |
+| 515.5 | The procedure and exact commands are documented, no secret, no dump committed | **pass** — this section and §8.3.7a/§8.4; the tree holds only this document, the evidence stays outside it |
+
+**Deviation from the definition of done, stated plainly.** The DoD wants the
+rollback path demonstrated with log evidence. Path (A) is demonstrated as a
+*restore*: the previous firmware and its documents come back exactly, and the
+device then refuses the verified session for a reason that the same-tree build
+reproduces with the tree's own tracked defaults. Path (B) demonstrates the
+*same-tree rollback behaviour* completely — connect, sync, RPC, attributes — but
+only on `CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=4096`. So the honest result is: the
+return path exists and is exercised, the target behaviour is intact, and the
+ThingsBoard profile's **default configuration** does not reach ThingsBoard on
+this board. That is a pre-existing defect of the profile D1 keeps buildable, it
+is handed to §8.4 as its own task, and D1 must not close on the assumption that
+the TB profile works as shipped.
+
 ### 7.5 What the automated gates do *not* cover
 
 Status column: the latest task that actually ran the gate (TASK-511 for the
@@ -1546,7 +1831,7 @@ build/host rows, TASK-500 for the HIL rows).
 | `python3 server/scripts/test_pki.py` | TASK-508 / TASK-509 | **run, pass** at TASK-511 (inside the host matrix), 6 tests |
 | Local mTLS broker suite (TASK-510) | TASK-510 / TASK-511 | **run, pass** at TASK-511 with the §7.7 listener and the operator certificate set (`ha_broker_integration_tests` Passed 6.21 s); **exits 77** (ctest *Skipped*, listed as NOT RUN in the matrix summary) both without a broker and without certificate material, so the CI run with no mTLS broker is green without passing silently |
 | `python3 scripts/ci/check_migration_gates.py` | TASK-511 / TASK-516 | **run, pass** at TASK-511: `== 0 failure(s)`, including the new gates 5–7 (§7.8.1). The README pin gate failed on the untouched tree (§1) and is green since this task corrected the pin line |
-| HIL TASK-512–TASK-515 | operator | TASK-512 **run, pass** (§7.1a), TASK-513 **run, pass** (§7.2a) and TASK-514 **run, pass** (§7.3a) on 2026-12-12 — the last one after a product fix that the rerun gates cover; TASK-515 **not run** yet (§7.4) |
+| HIL TASK-512–TASK-515 | operator | all four **run on 2026-12-12**: TASK-512 **pass** (§7.1a), TASK-513 **pass** (§7.2a), TASK-514 **pass** after a product fix (§7.3a), TASK-515 **pass with a recorded deviation** (§7.4a) — the restore half of 515.2 and the tracked-default configuration of 515.3 fail on a pre-existing ThingsBoard-profile defect, handed to §8.4 |
 
 ### 7.6 What TASK-500 did run on the device (and what it did not)
 
@@ -1699,7 +1984,7 @@ duplicated here.
 | The same matrix without that material (the CI shape) | **run, pass** — 0 failures, 1 test **not run** | summary line `Not run (1 test(s), no broker or no operator material): - tests/ha_application: ha_broker_integration_tests` |
 | `python3 scripts/ci/check_migration_gates.py` | **run, pass** — `== 0 failure(s)` | includes the new gates 5–7 at the end of this task; the README pin gate that failed at §1 is now green because the pin line matches the gitlink `0ac5328b02ff` |
 | The GitHub workflow itself | **not run** — no GitHub runner in this environment | the workflow is static-checked (YAML parses; every command it runs was executed locally above; gate 7 asserts it holds no divergent copy, no secret and no device step) |
-| `flash`/`monitor`/`Backtrace:`/OTA HIL | **not run** | manual, device-dependent stages TASK-512–TASK-515; the workflow has no hardware step by design, and gate 7 fails if one is added |
+| `flash`/`monitor`/`Backtrace:`/OTA HIL | **not run** as a gate | manual, device-dependent stages TASK-512–TASK-515, run by the operator on the target (§7.1a–§7.4a) and never by the workflow: it has no hardware step by design, and gate 7 fails if one is added |
 
 No secret material and no hardware-dependent step is in the workflow: gate 7
 rejects a private-key block, `HQ_HA_TOKEN`, the certificate-directory path,
@@ -1987,8 +2272,11 @@ grep -E "ThingsBoard|synchroniz" /tmp/klc_rollback.log        # TB connect + syn
 
 The verification step is mandatory: the version line must be the pre-migration
 version, `mqtt_cfg` must report the restored document (`hostname`/`port=8883`,
-`auth_mode=access_token`), the ThingsBoard session must connect and reach the
-desired-state synchronization, and no `Backtrace:` may appear. Restore the
+`auth_mode=3` = `runtime` — the mode this device's ThingsBoard document
+actually carries, see §8.3.7a; `auth_mode=1` = `access_token` is the other
+legitimate value, and a document reporting `auth_mode=2` = `mtls` means the HA
+document is still on the volume), the ThingsBoard session must connect and reach
+the desired-state synchronization, and no `Backtrace:` may appear. Restore the
 storage dump **before** rebooting, otherwise the HA broker document (`port=8884`,
 `auth_mode=mtls`) is still on the volume and the ThingsBoard image fails its TLS
 gate (that mismatch is risk R5).
@@ -2017,8 +2305,115 @@ in-band reset of §2.4 row 4 is the recovery path:
        --flash_mode dio --flash_size 4MB --flash_freq 40m \
        0x3A0000 "$BACKUP/klc_storage.bin"
    ```
-4. Verify as in path (A): version line, `mqtt_cfg: loaded mqtt.json … port=8883
-   auth_mode=1`, ThingsBoard connect + desired-state sync, no `Backtrace:`.
+4. Verify as in path (A): version line, `mqtt_cfg: loaded mqtt.json … port=8883`,
+   ThingsBoard connect + desired-state sync, no `Backtrace:`.
+
+#### 8.3.7a What TASK-515 executed (the on-device rollback drill)
+
+§8.3.7 is the procedure; §7.4a is the evidence. Both paths were executed on
+2026-12-12. `EVID` is the operator-local evidence directory
+`/home/dima/projects/hq_workspace/backups/klc-515c-20261212T054004Z/` and
+`$B512` is the TASK-512 backup directory — neither is in the repository.
+
+```bash
+source /home/dima/projects/esp-idf/export.sh
+cd /home/dima/projects/hq_workspace/hq_led_lamp
+B512=/home/dima/projects/hq_workspace/backups/klc-20261212T013322Z
+EVID=/home/dima/projects/hq_workspace/backups/klc-515c-20261212T054004Z
+
+# 0. Read back and hash the state the drill starts from, before any write (§8.3.4).
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 read_flash 0x3A0000 0x60000 "$EVID/c_pre_storage.bin"
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 read_flash 0x10000  0x2000  "$EVID/c_pre_otadata.bin"
+sha256sum "$EVID"/c_pre_*.bin | tee "$EVID/c_pre_hashes.txt"
+
+# 1. Path (A) — restore the previous firmware and its documents, verbatim §8.3.7(A).
+(cd "$B512" && sha256sum -c SHA256SUMS) | tee "$EVID/c_b512_verify.txt"
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    --before default_reset --after hard_reset write_flash \
+    --flash_mode dio --flash_size 4MB --flash_freq 40m \
+    0x20000  "$B512/klc_ota_0.bin" \
+    0x1E0000 "$B512/klc_ota_1.bin" \
+    0x3A0000 "$B512/klc_storage.bin" \
+    0x10000  "$B512/klc_otadata.bin"
+python3 /tmp/klc515_capture.py /dev/ttyUSB1 "$EVID/a_restored_boot.log" 55
+grep -aE "Firmware:|mqtt_cfg: loaded|\[tb\]|X509|handshake|safe-off" "$EVID/a_restored_boot.log"
+
+# 2. Path (B) — the ThingsBoard-profile image from the same tree, tracked defaults.
+#    Its own build directory and sdkconfig: the HA image is not disturbed.
+idf.py -B build/tb515 -DSDKCONFIG=build/tb515/sdkconfig -DHQ_PROFILE=thingsboard fullclean
+idf.py -B build/tb515 -DSDKCONFIG=build/tb515/sdkconfig -DHQ_PROFILE=thingsboard build
+cp build/tb515/sdkconfig "$EVID/c_sdkconfig_tb_tracked.sdkconfig"
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    --before default_reset --after hard_reset write_flash \
+    --flash_mode dio --flash_size 4MB --flash_freq 40m \
+    0x20000 build/tb515/kitchen_led_controller.bin
+python3 /tmp/klc515_capture.py /dev/ttyUSB1 "$EVID/c_boot_tb_tracked.log" 45
+
+# 2b. The discriminator probe: the same build with one symbol changed, from an
+#     UNTRACKED copy of the defaults (sdkconfig.defaults is not edited).
+cp sdkconfig.defaults /tmp/klc515c_defaults_4096
+printf 'CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=4096\n' >> /tmp/klc515c_defaults_4096
+idf.py -B build/tb515_4096 -DSDKCONFIG=build/tb515_4096/sdkconfig \
+    -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;/tmp/klc515c_defaults_4096" \
+    -DHQ_PROFILE=thingsboard fullclean
+idf.py -B build/tb515_4096 -DSDKCONFIG=build/tb515_4096/sdkconfig \
+    -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;/tmp/klc515c_defaults_4096" \
+    -DHQ_PROFILE=thingsboard build
+diff <(grep -v '^#' "$EVID/c_sdkconfig_tb_tracked.sdkconfig") \
+     <(grep -v '^#' build/tb515_4096/sdkconfig)      # 2 lines: that one symbol
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    --before default_reset --after hard_reset write_flash \
+    --flash_mode dio --flash_size 4MB --flash_freq 40m \
+    0x20000 build/tb515_4096/kitchen_led_controller.bin
+python3 /tmp/klc515_capture.py /dev/ttyUSB1 "$EVID/c_boot_tb_4096.log" 45
+# RPC / shared-attribute round-trips: c_rpc_tb_4096_twoway.txt (§7.4a table)
+
+# 3. Final state — the pre-drill HA volume and the TASK-514 HA image, tree defaults.
+python3 -m esptool --chip esp32 -p /dev/ttyUSB1 -b 460800 \
+    --before default_reset --after no_reset write_flash \
+    --flash_mode dio --flash_size 4MB --flash_freq 40m \
+    0x3A0000 "$EVID/c_pre_storage.bin"
+idf.py flash -p /dev/ttyUSB1          # no fullclean: the accepted HA image, unchanged
+python3 /tmp/klc515_capture.py /dev/ttyUSB1 "$EVID/c_final_ha_boot.log" 45
+idf.py flash -p /dev/ttyUSB1 && { if timeout 1m idf.py -p /dev/ttyUSB1 monitor > /tmp/hq_led_lamp_esp.log 2>&1; then :; else status=$?; [ "$status" -eq 124 ]; fi; } && cat /tmp/hq_led_lamp_esp.log && ! grep -q 'Backtrace:' /tmp/hq_led_lamp_esp.log
+```
+
+Four things the drill had to add to §8.3.7, recorded so the next operator does
+not rediscover them:
+
+1. **`/tmp/klc515_capture.py` is needed, not bare `idf.py monitor`.** The
+   capture script opens the port, pulses `RTS` and reads for N seconds (§7.3a and
+   `AGENTS.md` explain why: a reader started *after* the reset loses the ROM
+   banner and the `Firmware:` line, and the rollback verification is precisely
+   about those two lines).
+2. **The restored ThingsBoard document reports `auth_mode=3`, not `1`.** The
+   `grep` predicate §8.3.7 used to print (`port=8883 auth_mode=1`) does **not**
+   match this device: its `/config/mqtt.json` carries `"auth_mode":"runtime"`
+   (`MQTT_CFG_AUTH_RUNTIME` = 3, `components/mqtt_cfg/include/*.h:204`), because
+   the token is supplied by the client runtime rather than read from the
+   document. §8.3.7 is corrected accordingly. The meaningful predicate is
+   `port=8883` plus a mode that is **not** `2` (`mtls`), which is what tells a
+   restored ThingsBoard volume from a still-HA one.
+3. **Restoring is not the same as reconnecting, on this board.** Path (A)
+   restores the previous firmware and documents exactly, and *then* fails the
+   verified handshake with `X509 - Certificate verification failed` /
+   `-0x2700` / `safe-off` — and a fresh build of the same tree at its tracked
+   defaults fails identically. The drill therefore built one probe image that
+   differs from the tracked configuration in a single symbol
+   (`CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN`), and that image connects, syncs, answers
+   RPC and follows shared attributes. So the same-tree rollback is real, and the
+   profile's shipped configuration is what does not work on this board.
+4. **The final state does not need a re-provision.** Because path (A) restored
+   the ThingsBoard documents and the drill read the HA volume back before
+   overwriting it, returning is one `write_flash` of that read-back plus the
+   already-built HA image. Re-running `provision_ha_device.py` would produce the
+   same volume (`a5e400fe562ab5ab…` both ways, §8.3.7a of the earlier attempt),
+   but it is not needed here and adds a failure mode.
+
+`CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=4096` is **not** part of the tree: the drill
+used it only as the A/B probe, `sdkconfig.defaults` was never edited, the probe
+defaults file lives in `/tmp`, and the device ends on the tracked configuration
+(§7.4a, final read-back).
 
 #### 8.3.8 `factory_reset` semantics under both document sets
 
@@ -2080,6 +2475,23 @@ an automatable (host + build gated) task, and §8.3.4 requires the backup of the
 written. Flashing here would overwrite exactly the pre-migration state TASK-512
 has to record. The board is left untouched for TASK-512, which owns that check
 and its acceptance record (§7.1).
+
+### 8.4 Open item found by TASK-515 (ThingsBoard profile, own task)
+
+The rollback drill found a **pre-existing ThingsBoard-profile defect** that the
+migration neither caused nor fixed. It is recorded here, not fixed, because the
+fix is a product configuration/source change outside TASK-515's scope and needs
+its own task with its own gates.
+
+| Item | Detail |
+| --- | --- |
+| Symptom | The ThingsBoard profile cannot complete the verified handshake to `mqtts://home-assistance.local:8883` on a build that uses the **tracked** `sdkconfig.defaults`: `mg_tls_err  X509 - Certificate verification failed` → `mg_error … TLS handshake: -0x2700` → `Verified TLS connect failed: -13` → 5 bounded retries → `safe-off`. The lamp stays fail-off and there is no plaintext fallback (R3 behaviour intact) |
+| Who is affected | The **pre-migration firmware** (`built=Dec 12 2026 02:26:28`, restored from the TASK-512 backup, §7.4a path A) and a **fresh build of the current tree at its tracked defaults** (`built=06:40:24`, §7.4a path B) — identically. So it is neither a migration regression nor a tree regression |
+| Discriminator | `CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN`: 16384 (tracked default) fails; 4096 connects, syncs, answers RPC and follows shared attributes (`built=06:42:44`). The two generated `sdkconfig` files differ in exactly that one symbol; same tree, same restored documents, same board, same broker |
+| Evidence it is a *buffer headroom* problem, not a trust problem | The trust anchor is sound: the probe connects with the unchanged `/cert/ca.crt`, the only trust input the profile has, and a debug build surfaced the honest variant of the same failure once (`X509 - Allocation of memory failed`, `-0x2880`, `backups/klc-515-20261212T040548Z/b_diag_debug.log`). The tree reserves the 16 KiB `IN` buffer up front (`CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN=y`, `OUT`=4096, variable buffer length off). The failing allocation itself was **not** instrumented, so the fix location is open |
+| Why the HA profile is unaffected | It never takes the `mqtt_cfg_connect()` path; it hands the handshake to the platform integration on the Mongoose transport (§4.6, TASK-504B). The 16384 B default is fine for the image the device ends on — §7.4a's final boot proves it |
+| Candidate fixes (for the owning task) | Set `CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=4096` for both profiles in `sdkconfig.defaults` (smallest change, proven on the target); or `CONFIG_MBEDTLS_DYNAMIC_BUFFER=y` / `MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH`; or reduce the largest main-task stack locals on the `mqtt_cfg_connect()` path (`components/mqtt_cfg/mqtt_cfg.c:1383`, `char address[MQTT_CONFIG_STR_SIZE]`, and the per-attempt verification buffers). The first was proven on the board; the others are untested. Each needs the host matrix, both profile builds and a re-run of this drill |
+| Consequence for **D1** | D1's premise is "keep both profiles until HIL passes, then decide". The ThingsBoard profile is **buildable**, and on the probe configuration **runnable** — but on the tree's default configuration it does **not** reach ThingsBoard on this board. D1 must not close on the assumption that the TB profile works as shipped: either the fix above lands first, or the TB profile is retired with this defect recorded as its reason |
 
 ## 9. Definition of done of TASK-500
 

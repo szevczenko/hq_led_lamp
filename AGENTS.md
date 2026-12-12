@@ -60,6 +60,40 @@ Repo-specific facts that cost time to rediscover. Nothing here overrides
   answer needs a non-zero level per channel; observe the physical state through
   HA (`light.klc_kitchen_99_light`) rather than assuming.
 
+## ThingsBoard-profile rollback (TASK-515 finding)
+
+* The ThingsBoard profile does **not** reach ThingsBoard on this board at the
+  tree's tracked `sdkconfig.defaults`: `X509 - Certificate verification failed`
+  / `-0x2700` / `safe-off`. It does connect with
+  `CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=4096`. That one symbol is the entire
+  difference between the two generated configs; it is an open item
+  (`docs/HA_MIGRATION_PLAN.md` §8.4), **not** adopted — do not "fix" it by
+  editing `sdkconfig.defaults` without its own task.
+* Building a second profile: give it its own `-B` directory *and* its own
+  `-DSDKCONFIG`, e.g.
+  `idf.py -B build/tb515 -DSDKCONFIG=build/tb515/sdkconfig -DHQ_PROFILE=thingsboard build`.
+  Reusing the tree's `build/` and `sdkconfig` swaps the HA image out from under
+  you.
+* Probe a config change from an untracked defaults file instead of editing the
+  tracked one:
+  `-DSDKCONFIG_DEFAULTS="sdkconfig.defaults;/tmp/probe_defaults"`. Afterward
+  `diff` the two generated `sdkconfig`s to prove what actually changed.
+* **Remove probe build directories before the configured gate.**
+  `idf_monitor` globs `build/**/*.elf`, so leftover `build/tb515*/` directories
+  make it print `WARNING: Checksum mismatch between flashed and built
+  applications` — a false alarm, but it muddies the evidence.
+* Returning to the HA profile after a TB test does not need re-provisioning: the
+  HA volume comes back from the read-back you took before the drill
+  (`write_flash 0x3A0000 <read-back>`), then the unchanged HA image.
+* Restoration ≠ reconnection. Verify both, separately: the restored `Firmware:`
+  stamp and the `mqtt_cfg: loaded … port=…` line prove the restore, and only a
+  `Connected …` / `online (session …)` line proves the session.
+* The ThingsBoard tenant API key in `thingboard_tenant_api_key` **expired**
+  (`HTTP 401 "API key is expired"`). `POST /api/auth/login` still works and
+  returns a JWT for the `X-Authorization: Bearer …` form, which the RPC and
+  shared-attribute endpoints need anyway. Pass the login and the token through
+  environment variables, never on a command line that ends up in a log.
+
 ## Gotchas
 
 * `idf.py flash` always writes `ota_0`; a confirmed `ota_1` image is de-selected.
