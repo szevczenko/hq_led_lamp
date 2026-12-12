@@ -1,0 +1,52 @@
+# Agent notes for hq_led_lamp
+
+Repo-specific facts that cost time to rediscover. Nothing here overrides
+`docs/HA_MIGRATION_PLAN.md` or `TESTING.md`; those are the contracts.
+
+## Toolchain
+
+* `esptool` / `idf.py` only exist after `source /home/dima/projects/esp-idf/export.sh`
+  (that also puts `python3` on the IDF venv, where `python3 -m esptool` works).
+  Without it `python3 -m esptool` fails with `No module named esptool`.
+* `littlefs_util` is outside the tree at
+  `/home/dima/projects/hq_workspace/littlefs_util` — not on `PATH`, so pass
+  `--littlefs-tool` to the manufacturing scripts.
+* Profiles: `idf.py -DHQ_PROFILE=homeassistant …` for the HA image, plain
+  `idf.py …` for ThingsBoard (the default). Always `fullclean` between them.
+
+## Operator-local material (never commit, never print)
+
+* Certificates: `/home/dima/projects/hq_workspace/tmp/hq-mqtt-certs-20261209`
+  (`ca.crt`, `client.crt`, `client.key`, `server.crt`, `server.key`).
+* HA token: `/home/dima/projects/hq_workspace/ha-token`, read into `HQ_HA_TOKEN`.
+* Device backups and boot-log captures: `/home/dima/projects/hq_workspace/backups/<name>-<UTC>/`
+  with `SHA256SUMS` / `LOG_SHA256SUMS`. Storage dumps carry the ThingsBoard
+  token and the device private key — record sizes and hashes only.
+
+## On-device (HIL) sequence that works on /dev/ttyUSB1
+
+1. Record HEAD, gitlink, submodule revision, clean worktrees.
+2. Back up `0x20000`/`0x1C0000`, `0x1E0000`/`0x1C0000`, `0x3A0000`/`0x60000`,
+   `0x10000`/`0x2000` with `esptool read_flash` **before any write**, then
+   `sha256sum -c`.
+3. Provision: `provision_ha_device.py --existing-image <storage read-back>`
+   then `generate_ha_payload.py` on the same image, both `--skip-flash`, then
+   one `write_flash` of the result at `0x3A0000`.
+4. `idf.py -DHQ_PROFILE=homeassistant fullclean && build && -p /dev/ttyUSB1 flash`,
+   then `timeout 1m idf.py monitor > /tmp/hq_led_lamp_esp.log` and
+   `! grep -q 'Backtrace:' /tmp/hq_led_lamp_esp.log`.
+5. OTA confirmation evidence needs `PENDING_VERIFY`, which only
+   `tests/ota/hil_boot_confirm.py stage` produces. Capture it **before** the
+   last `idf.py flash`: `ota_data_initial.bin` re-selects `ota_0` as `VALID` and
+   erases the staged entry.
+
+## Gotchas
+
+* `idf.py flash` always writes `ota_0`; a confirmed `ota_1` image is de-selected.
+* The HA profile has no SYNC gate and no OTA download/apply path (D3 = (c)).
+  Only `osal_ota` confirms, and only from the supervisor's ONLINE arm.
+* A stale certificate or a mismatched `mqtt.json`/image pair parks the machine
+  at `safe-off` with bounded retries — never a plaintext fallback.
+* Gate scripts: `bash scripts/ci/host_matrix.sh` (14 projects / 26 ctest tests),
+  `python3 scripts/ci/check_migration_gates.py`, `bash scripts/ci/profile_builds.sh`.
+* Never edit `platform/hq_platform`; platform gaps become separate platform tasks.
