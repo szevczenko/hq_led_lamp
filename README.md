@@ -195,7 +195,7 @@ standard flash/monitor loop).
 ## Platform submodule
 
 `platform/hq_platform` is pinned to commit
-`0ac5328b02ff3ea0811a3b683c3668e54a5aba73` (the same commit
+`213a8a36be85903b85f8c41a6056ca5d304f9875` (the same commit
 `git submodule status` reports).  The platform provides the layered component
 tree this product builds against:
 

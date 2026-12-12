@@ -34,6 +34,9 @@ jobs:
       # one is green. The profile mapping and the per-profile build directories
       # live in scripts/ci/profile_builds.sh, not here.
       - name: Build every product profile
+        # The job runs in the espressif/idf container, whose default step shell
+        # is `sh` (dash): it has no `pipefail`, so the step names bash.
+        shell: bash
         run: |
           set -euo pipefail
           . "$IDF_PATH/export.sh"
@@ -71,15 +74,28 @@ jobs:
       # The plaintext broker of tests/tb_application's broker suite. Without it
       # that suite is registered with SKIP_RETURN_CODE 77 and reports *Skipped*,
       # which the matrix summary lists as NOT RUN.
+      # The broker runs in a container: the distribution mosquitto package is
+      # confined by AppArmor on the runner and cannot read a configuration file
+      # from /tmp ("Unable to open config file"). The configuration is mounted
+      # read-only from the runner temp directory; it must be world-readable
+      # because the container's mosquitto user is not the runner user.
       - name: Start a local MQTT broker for the broker integration tests
         run: |
           set -euo pipefail
-          printf 'listener 1884 127.0.0.1\nallow_anonymous true\n' > /tmp/tb_it_mosquitto.conf
-          mosquitto -c /tmp/tb_it_mosquitto.conf -d
-          for _ in $(seq 1 20); do
-            if (echo > /dev/tcp/127.0.0.1/1884) 2>/dev/null; then exit 0; fi
+          conf="$RUNNER_TEMP/tb_it_mosquitto.conf"
+          printf 'listener 1884\nallow_anonymous true\n' > "$conf"
+          chmod 644 "$conf"
+          docker run -d --name tb-it-mosquitto \
+            -p 127.0.0.1:1884:1884 \
+            -v "$conf:/mosquitto/config/mosquitto.conf:ro" \
+            eclipse-mosquitto:2
+          # The published port accepts connections before the broker inside the
+          # container does, so readiness is the broker's own log line.
+          for _ in $(seq 1 60); do
+            if docker logs tb-it-mosquitto 2>&1 | grep -q 'running'; then exit 0; fi
             sleep 0.5
           done
+          docker logs tb-it-mosquitto >&2 || true
           echo "MQTT broker did not come up on 127.0.0.1:1884" >&2
           exit 1
 
