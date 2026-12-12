@@ -562,7 +562,10 @@ ESP32 build evidence for this sub-task: both profiles build
 contains `ha_application` and `hq_homeassistant` but no `tb_application`, and
 its binary carries the two HA log format strings and **no** SYNC log string.
 The flash + monitor walk of the boot sequence is the MANUAL HIL stage
-(TASK-512); it was **not run** here (no board attached).
+(TASK-512); it was **not run** in that task (TASK-506A had no board attached).
+It has since been run on the target: §7.1a records the executed
+`FILESYSTEM → CONFIGURATION → NETWORK → TLS → ONLINE` walk with the verified
+mTLS connect, no SYNC state and no `Backtrace:`.
 
 ### 4.6b The OTA path of the HA profile (TASK-507, D3 = (c))
 
@@ -796,9 +799,9 @@ names the task that has to close it, not a wish.
 | --- | --- | --- | --- | --- |
 | **R1** | **No desired-state synchronization.** Home Assistant has no equivalent of the ThingsBoard shared-attribute sync, so a lamp that was on before the restart does not come back on, and an HA-side state does not survive a device restart | Medium | the gate does not exist in the HA profile (`0ac5328:Kconfig:136–144`) and D5 keeps the fail-off default; the product has no state-persistence path for the lamp state | Accepted by **D5**; `ha_application` publishes the real state, so Home Assistant converges on the next command. If desired-state is ever needed it is a product feature (persist and replay), decided separately. TASK-504A/514 |
 | **R2** | **OTA under the HA profile.** After flashing the HA profile there is no over-the-air update path: `tb_ota_manager` needs a ThingsBoard session and `hq_ota_http` has no caller | High (recovery path) | `0ac5328:docs/adr/0002-ha-product-enablement.md:560–583`; `CONFIG_HQ_OTA_HTTP` is compiled in but unused | **D3** = (c): a documented manual serial `idf.py flash` (TASK-507, procedure in §4.6b and `README.md`) with `osal_ota` boot confirmation and rollback still armed (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y`). The residual risks of that path — no field recovery, in-place single-slot writes, `ota_data_initial.bin` re-selecting `ota_0` — are enumerated in §4.6b. A field fleet would need D3 (a) as a new platform task |
-| **R3** | **Certificate provisioning.** A wrong or stale device certificate lock-out: the device fails the mTLS handshake, stays fail-off and parks SAFE_OFF with no in-band recovery | High | the HA profile has no bootstrap enrollment fallback (inventory #6/#8) and no auth-reject re-provisioning loop | **D6**: the serial provisioning script (TASK-508) writes `/cert/*` and `/config/mqtt.json` deterministically, and the factory reset (TASK-509, `main/app_main.c:419–433`) returns the device to provisioning. Recovery is a physical serial re-provision — documented |
+| **R3** | **Certificate provisioning.** A wrong or stale device certificate lock-out: the device fails the mTLS handshake, stays fail-off and parks SAFE_OFF with no in-band recovery | High | the HA profile has no bootstrap enrollment fallback (inventory #6/#8) and no auth-reject re-provisioning loop | **D6**: the serial provisioning script (TASK-508) writes `/cert/*` and `/config/mqtt.json` deterministically, and the factory reset (TASK-509, `main/app_main.c:419–433`) returns the device to provisioning. Recovery is a physical serial re-provision — documented. **TASK-512 exercised the recovery on the target and it worked**: the stale 8883 certificate that had been locking the board out (§7.6) was replaced over serial and the verify-then-reject failure became a verified connect to 8884 and `ONLINE` (§7.1a) |
 | **R4** | **Fail-off release path of D8.** A bridge that releases the barrier on the wrong evidence would energize the lamp without a verified session (the exact failure the barrier exists to prevent), or fail to release at all and leave a healthy device dark | High (safety) | the release inside `mqtt_cfg_connect()` is guarded by the applied latch, the verified snapshot and the generation counter (`components/mqtt_cfg/mqtt_cfg.c:1120–1140`, `:1186–1215`); the bridge must reproduce that strength without owning the session. The two retained operator-coupled releases (§2.4 rows 3 and 4) release *without* any session evidence by design — `factory_reset_blink()` even runs immediately before `lamp_control_force_inactive()` — so an implementer must not copy their pattern | TASK-504B implements the three conditions (exported parameters current, `mqtt_app_is_connected()`, verified snapshot current) and returns an error otherwise; TASK-510 asserts release and non-release against a real TLS broker; TASK-514 asserts the lamp never lights without the broker, including during a held factory-reset blink. Any doubt is resolved as "keep the lamp off" |
-| **R5** | **Rollback.** Returning to the ThingsBoard profile requires the previous documents (`/config/identity.json`, `/config/provisioning.json`, `mqtt.json` pointing at port 8883) *and* the previous image; a storage migration that overwrote them breaks the rollback | High | the profiles differ in documents, not only in code: the TB profile authenticates with an access token (`components/device_identity/include/device_identity.h:107`) while the HA profile uses mTLS; `mqtt.json` carries the broker port | D1 keeps the ThingsBoard profile buildable, so a same-tree rollback exists (TASK-515, second branch); TASK-509 backs up both OTA slots, the storage partition and the `otadata` sector outside the repository before migrating, documents the restore (§8.3.4/§8.3.7) and **narrows the risk**: the generator rewrites only `/config/mqtt.json` and `tests/ha_migration` proves every other document (including `identity.json`/`provisioning.json`, which it never reads) is byte-identical afterwards. What remains is the operator step of restoring the storage dump *before* rebooting with the ThingsBoard image. TASK-512 records the backups with sizes/hashes |
+| **R5** | **Rollback.** Returning to the ThingsBoard profile requires the previous documents (`/config/identity.json`, `/config/provisioning.json`, `mqtt.json` pointing at port 8883) *and* the previous image; a storage migration that overwrote them breaks the rollback | High | the profiles differ in documents, not only in code: the TB profile authenticates with an access token (`components/device_identity/include/device_identity.h:107`) while the HA profile uses mTLS; `mqtt.json` carries the broker port | D1 keeps the ThingsBoard profile buildable, so a same-tree rollback exists (TASK-515, second branch); TASK-509 backs up both OTA slots, the storage partition and the `otadata` sector outside the repository before migrating, documents the restore (§8.3.4/§8.3.7) and **narrows the risk**: the generator rewrites only `/config/mqtt.json` and `tests/ha_migration` proves every other document (including `identity.json`/`provisioning.json`, which it never reads) is byte-identical afterwards. What remains is the operator step of restoring the storage dump *before* rebooting with the ThingsBoard image. TASK-512 records the backups with sizes/hashes (§7.1a) and reproduced the mismatch on the target in the harmless direction: after the storage write and before the flash, the old ThingsBoard image loaded the new HA document and failed TLS rather than falling back (§7.1a, `klc_premig_boot.log`) |
 | **R6** | **Unverified-TLS regression.** A careless implementation could reintroduce a plaintext or unverified TLS path (a `mqtt://` endpoint, a second apply, a mutated config) | High (security) | the platform rejects those combinations (`ha_integration.c:306–331`, `mqtt_config.c:662–757`), but the product could still reach them by calling the transport directly | TASK-504B/506 forbid `mqtt_config_apply_verified()`, `mqtt_config_set_*()`, `mqtt_app_init()` and any `skip_verify` knob (§3.3); TASK-510 asserts the product path supplies the validated paths and has no fallback; the `mqtt_cfg` validators (`mqtt_cfg.c:631–643`, `:749–773`) keep rejecting `skip_verify`/non-`/cert` paths |
 | **R7** | **State and discovery documents are not retained on the wire** (§4.4). After a Home Assistant restart the entity may stay `unknown` until the next device publication; availability is unaffected | Medium | `mqtt_app_post_data()` cannot express retain and the backend never sets `opts.retain` (`mqtt_app.c:59–64`, `:1711–1737`, `mqtt_backend_mongoose.c:356–373`) | Not fixable in the product (D8 excludes a second client). TASK-514 records the observed behaviour; a platform task adding a retain parameter to the publish path is the correct fix and must be raised as a separate platform task, not edited into the submodule |
 | **R8** | **Provisioning-portal reachability drift.** The HA profile keeps the Wi-Fi portal, but a device that never reaches the broker cannot be re-provisioned in the field without serial access | Medium | the portal only provisions Wi-Fi credentials (`components/wifi_provisioning_manager`), not broker documents or certificates | Accepted with D6; TASK-516 documents it; TASK-508's script is the recovery path |
@@ -828,6 +831,239 @@ printed, copied or committed; backups and logs stay outside the repository.
 
 Blocking rule: any gate failure blocks TASK-513 and is reported with the log
 excerpt (secrets redacted).
+
+### 7.1a TASK-512 acceptance record — executed on the target (2026-12-12)
+
+This stage **ran** on the attached board; every row of §7.1 passed, so TASK-513
+is not blocked. No gate failed, no `Backtrace:` appeared and no key material is
+recorded here.
+
+#### Baseline (criterion 512.1)
+
+| Item | Value |
+| --- | --- |
+| Parent HEAD | `34ab8286870b2e31b9b4bee24ea524b6b38438b7` (TASK-511) |
+| Gitlink (`git ls-files -s platform/hq_platform`) | `160000 0ac5328b02ff3ea0811a3b683c3668e54a5aba73` |
+| Checked-out submodule revision | `0ac5328b02ff3ea0811a3b683c3668e54a5aba73` |
+| Worktrees | `git status --porcelain` empty in the parent **and** in the submodule before the first device write, and empty again at the end of the stage |
+| Board | ESP32-D0WD-V3 (revision v3.0), 4 MiB flash, MAC `c0:49:ef:e8:24:b8`, `/dev/ttyUSB1`, esptool v4.14.0, ESP-IDF v5.5.5 |
+| Default profile | `HQ_PROFILE` untouched (`thingsboard`) — the HA image is selected per build with `-DHQ_PROFILE=homeassistant` (D7), so the same-tree rollback of TASK-515 stays buildable |
+
+Device state before the migration, read from the backups (§8.3.4), not from a
+post-write log:
+
+| Artifact | Pre-migration content |
+| --- | --- |
+| `ota_0` (the running slot) | version `0.1.1`, built `Dec 12 2026 02:26:28`, **ThingsBoard profile** (`strings` finds `ThingsBoard client initialized`, no HA bridge string) |
+| `ota_1` | version `0.1.2`, built `Dec 11 2026 23:43:34`, **HA profile** (`strings` finds `mqtt_cfg: fail-off released for external verified session`, no ThingsBoard string) — the TASK-507 staging image, left in the slot the bootloader never selected |
+| `otadata` | `[0] seq=1 state=0x2 (VALID)` selected, CRC valid; `[1]` erased (`seq=0xffffffff`, CRC invalid) |
+| `/config/mqtt.json` | the ThingsBoard document: `port=8883`, `auth_mode="runtime"`, `ca_path=/cert/ca.crt`, `client_id=klc-kitchen-99` |
+| `/config/device.json` | schema 2, `integration_id="klc-kitchen-99"` (reused unchanged by the migration) |
+| `/config/identity.json`, `/config/provisioning.json`, `/config/manufacturing.json` | present, sizes 87 B / 147 B / 65 B, content **not read** (the token and the enrollment secret) |
+| `/cert/` | `/cert/ca.crt` only (1935 B) — no client certificate, no key |
+
+#### Backups (criterion 512.2)
+
+Operator-local directory **outside** the repository:
+`/home/dima/projects/hq_workspace/backups/klc-20261212T013322Z/` (3.9 MB
+total). Nothing of it is tracked: `git status --porcelain` stayed empty.
+
+| File | Bytes | SHA-256 |
+| --- | --- | --- |
+| `klc_ota_0.bin` (0x20000, 0x1C0000) | 1835008 | `2ec4e80bae705ab636e68bd8ec4a1cfbf7cb15c32d1fa8d0a605b5655b16e858` |
+| `klc_ota_1.bin` (0x1E0000, 0x1C0000) | 1835008 | `39af816d79c8ef5d15597eb323251aebbe0cbca1e54381f4b2ccc0e8cc7e12d1` |
+| `klc_storage.bin` (0x3A0000, 0x60000) | 393216 | `98d204a324e86bcfb05f7b0f27800a7b6ec1de4e534cb6f59c1a7a46d1e6aa61` |
+| `klc_otadata.bin` (0x10000, 0x2000) | 8192 | `8ba3b110139f45443d4f268d1a3373ef99a1718b71d51664531b83ee2d4b91a3` |
+
+Sizes match the partition table exactly (1792 KiB / 1792 KiB / 384 KiB /
+8 KiB), both slots carry a valid `0xE9` application header with 6 segments
+(neither is an all-`0xff` slot, so both are usable rollback targets), and
+`sha256sum -c SHA256SUMS` re-verifies `OK` for all four. The stage logs were
+stored beside them (`hq_led_lamp_esp.log`, `klc_hil_ota_confirm.log`,
+`klc_premig_boot.log`, `klc_hil_state_capture.log`, listed in
+`LOG_SHA256SUMS`); they contain no key material — the device never logs a
+certificate or a key, only the paths it opened.
+
+#### Provisioning (criterion 512.3, D6/TASK-508)
+
+The storage dump was unpacked with `littlefs_util`, provisioned into a copy,
+migrated, verified and then written back — §8.3.5 step 2, with the read-back
+coming from the backup instead of a fresh `read_flash`:
+
+```bash
+python3 scripts/manufacturing/provision_ha_device.py \
+    --cert-dir /home/dima/projects/hq_workspace/tmp/hq-mqtt-certs-20261209 \
+    --client-id klc-kitchen-99 \
+    --existing-image /tmp/klc_storage_readback.littlefs \
+    --storage-image /tmp/klc_ha_storage.littlefs --skip-flash
+python3 scripts/manufacturing/generate_ha_payload.py \
+    --existing-image /tmp/klc_ha_storage.littlefs \
+    --storage-image /tmp/klc_ha_storage.littlefs --skip-flash
+```
+
+Redacted output (paths, sizes and checksum prefixes only — the scripts never
+print key material):
+
+```
+/cert/ca.crt          2037 B  sha256:8f01c2283c62582f
+/cert/device.crt      1757 B  sha256:b701c015ce5ffc85
+/cert/device.key      1704 B  sha256:8486f8531c84b1fa
+/config/mqtt.json      255 B  sha256:8dec83459474805b
+mqtt.json: schema v1, auth_mode=mtls, hostname=home-assistance.local, port=8884, skip_verify=false
+device.json: schema 2, integration_id='klc-kitchen-99' (unchanged)
+migration payload:
+  (no change: the stored document already matches)
+  preserved untouched: /config/device.json (125 B)
+  preserved untouched: /config/manufacturing.json (65 B)
+  preserved untouched: /config/identity.json (present, content not read)
+  preserved untouched: /config/provisioning.json (present, content not read)
+```
+
+The migration reported "no change" because the provisioning step had already
+written the same HA document. Listing `/tmp/klc_ha_storage_check` by size (the
+only difference from the pre-migration volume is the four provisioning files):
+
+```
+2037 cert/ca.crt      1757 cert/device.crt    1704 cert/device.key
+ 125 config/device.json       65 config/manufacturing.json
+ 255 config/mqtt.json        147 config/provisioning.json
+  87 config/identity.json     524 ota_state.bin      146 wifi_ap.json
+```
+
+`/config/device.json`, `/config/manufacturing.json`, `/config/identity.json`
+and `/config/provisioning.json` keep their pre-migration sizes (125 / 65 / 87 /
+147 B, the same as the §512.1 table), so none of them was rewritten. The image
+was written at `0x3A0000` (`Wrote 393216 bytes … Hash of data verified.`).
+
+#### Flash and the monitor check (criterion 512.4)
+
+The HA profile was built and flashed per §8.3.6
+(`idf.py -DHQ_PROFILE=homeassistant fullclean && … build`, then
+`idf.py -p /dev/ttyUSB1 flash`), and the repository's configured HIL command
+(`dev-automation` `test_commands`) then ran **exactly as configured**:
+
+```bash
+idf.py flash -p /dev/ttyUSB1 &&
+  { if timeout 1m idf.py -p /dev/ttyUSB1 monitor > /tmp/hq_led_lamp_esp.log 2>&1;
+    then :; else status=$?; [ "$status" -eq 124 ]; fi; } &&
+  cat /tmp/hq_led_lamp_esp.log && ! grep -q 'Backtrace:' /tmp/hq_led_lamp_esp.log
+```
+
+Result: **exit 0**, no `Backtrace:`, no `Guru Meditation`, no reboot inside the
+window. The image is `kitchen_led_controller.bin` 0x111300 bytes (39 % of the
+slot free) and boots as
+`Firmware: title=kitchen_led_controller version=0.1.1 partition=ota_0 built=Dec 12 2026 02:35:59`.
+
+#### Gate walk (criterion 512.5)
+
+```
+[INFO]: [hq_app_state] boot --start(bootstrap)--> filesystem (session 1)
+I (705) klc: Filesystem ready: storage mounted at /littlefs (cert/, config/, state/)
+[INFO]: [hq_app_state] filesystem --fs-ok(filesystem)--> configuration (session 1)
+I (765) klc: device.json loaded: product='HQ Lamp' hw='B' integration='klc-kitchen-99'
+I (795) klc: manufacturing.json loaded: state=1 mode=1
+[INFO]: mqtt_cfg: integration parameters exported: mqtts://home-assistance.local:8884 ca=/cert/ca.crt
+I (835) klc: Home Assistant session documents loaded: integration='klc-kitchen-99' endpoint='mqtts://home-assistance.local:8884' (verified TLS only)
+[INFO]: [hq_app_state] configuration --config-ok(configuration)--> network (session 1)
+I (2985) klc: Network connected; verified MQTT/TLS connect is now allowed (fail-off release is owned by mqtt_cfg_connect)
+[INFO]: [hq_app_state] network --network-connected(network)--> tls (session 1)
+[INFO]: [ha] availability last will hq/v1/default/klc-kitchen-99/availability -> offline
+[INFO]: MQTT connecting address=mqtts://home-assistance.local:8884 client_id=klc-kitchen-99
+[INFO]: MQTT will topic=hq/v1/default/klc-kitchen-99/availability qos=1 retain=1
+[INFO]: [ha] initialized (id=klc-kitchen-99, site=, endpoint=mqtts://home-assistance.local:8884)
+[INFO]: [ha] connected to mqtts://home-assistance.local:8884
+I (4805) klc: Verified TLS connected with validated identity; Home Assistant session ready for ONLINE
+[INFO]: [hq_app_state] tls --tls-connected(mqtt)--> online (session 1)
+```
+
+One gate state shorter than the ThingsBoard sequence, exactly as §4.6 predicts.
+The five transitions in the capture are, and only are,
+`--> filesystem`, `--> configuration`, `--> network`, `--> tls`, `--> online`
+(one each); `sync` occurs nowhere in the log — neither as a transition nor as
+the word — and the SYNC state really is compiled out rather than skipped. No
+TLS retry and no `safe-off` park: the device reached the broker on the first
+attempt, so the `tls --tls-failed(mqtt)--> safe-off` arm was never entered.
+
+#### Verified mTLS connect, READY release and OTA confirmation (512.6)
+
+```
+[INFO]: [ha] connected to mqtts://home-assistance.local:8884
+I (4785) klc: Home Assistant session ready (integration='klc-kitchen-99', verified transport up)
+[INFO]: mqtt_cfg: fail-off released for external verified session (mqtts://home-assistance.local:8884)
+I (4785) klc: Fail-off released for the verified Home Assistant session (integration READY, discovery published)
+I (4805) klc: Verified TLS connected with validated identity; Home Assistant session ready for ONLINE
+[INFO]: [hq_app_state] tls --tls-connected(mqtt)--> online (session 1)
+```
+
+The three discovery documents were published before the release (the
+`homeassistant/light/…/config`, `…/sensor/…/uptime/config` and
+`…/binary_sensor/…/online/config` lines in the same capture), which is the
+`HQ_INTEGRATION_CONNECTION_READY` predicate of §4.6a. The D8 release is the
+`mqtt_cfg` bridge, not `mqtt_cfg_connect()`.
+
+A manual `idf.py flash` writes `ota_data_initial.bin`, so the freshly written
+`ota_0` boots `VALID` and owes no confirmation (`[osal_ota] Running
+partition=0x00020000 subtype=0x10 state=VALID`, `[ota_boot] Running OTA image
+already confirmed`). The "confirmation fires **after** ONLINE" half therefore
+needs the one path that produces `PENDING_VERIFY` (§4.6b), so the same image was
+staged into the other slot and captured:
+
+```bash
+python3 tests/ota/hil_boot_confirm.py stage --slot ota_1 \
+    --image build/kitchen_led_controller.bin --port /dev/ttyUSB1
+timeout 1m idf.py -p /dev/ttyUSB1 monitor > /tmp/klc_hil_ota_confirm.log
+python3 tests/ota/hil_boot_confirm.py check --expect confirm \
+    --log /tmp/klc_hil_ota_confirm.log --version 0.1.1
+```
+
+```
+[INFO]: [osal_ota] Running partition=0x001e0000 subtype=0x11 state=PENDING_VERIFY
+[WARNING]: [ota_boot] Running OTA image pending confirmation; confirming only after online
+[INFO]: [hq_app_state] tls --tls-connected(mqtt)--> online (session 1)
+[INFO]: [osal_ota] Running OTA image confirmed
+[INFO]: [ota_boot] Running OTA image confirmed
+```
+
+The shipped checker reports `== 0 failure(s)`: pending verification, ONLINE
+reached, confirmation **after** the ONLINE transition, no confirmation before
+it, no `Backtrace:`/`Guru Meditation`. This is the first time the `confirm` half
+of TESTING.md §8.1 succeeds on a device that actually gets online — TASK-507
+could only record the `rollback` half because of the R3 certificate lock-out,
+which the provisioning above resolved.
+
+#### Lamp state, and the observed retained documents (criterion 512.7)
+
+The lamp stayed dark through the whole boot: the state document published
+30 s after ONLINE is
+`{"light":{"on":false,"brightness":0},"state":"online","uptime_ms":94010,"pwm_duty":0,"connection_state":"online"}`
+and it stayed `on:false` / `pwm_duty:0` for every subsequent period in the
+capture — D5 (fail-off until the first command) holds, and the D8 release does
+not energize anything by itself.
+
+The same capture, taken by a second verified mTLS subscriber on
+`hq/v1/default/klc-kitchen-99/#`, shows the §4.4/R7 gap as **observed, not
+predicted**: the first message received was the retained
+`…/availability offline` (the last will of the previous session), after which
+only the periodic `…/state` documents arrived. A fresh subscriber does receive
+the retained availability but not a retained state or discovery document —
+TASK-514 records this as the R7 evidence and the platform task stays open.
+
+#### What was also verified by the way
+
+* **The storage write alone is not enough.** A monitor capture taken after the
+  storage write but before the flash (`klc_premig_boot.log`) shows the *old*
+  ThingsBoard image (0.1.1, built 02:26:28) loading the migrated HA document:
+  `mqtt_cfg: loaded mqtt.json … port=8884 … auth_mode=2` and then
+  `[tb] ThingsBoard client initialized`, failing TLS with
+  `X509 - Allocation of memory failed` → `tls --tls-failed(mqtt)--> safe-off`.
+  That is exactly the R5 image/document mismatch, on the target, in the
+  direction "old image, new documents"; it never fell back to plaintext.
+* **`ota_data_initial.bin` reselects `ota_0`.** After the final `idf.py flash`
+  the read-back `otadata` is `[0] seq=1 state=0x2 (VALID)` again and `[1]` is
+  erased, so the confirmation staged into `ota_1` was superseded by the flash —
+  the §8.3.4 warning about recording which slot the running image came from.
+* **Both trees stayed clean** and nothing of the backups, the logs or the
+  certificate material entered the repository.
 
 ### 7.2 TASK-513 — HA registration and lamp control
 
@@ -880,7 +1116,7 @@ build/host rows, TASK-500 for the HIL rows).
 | `python3 server/scripts/test_pki.py` | TASK-508 / TASK-509 | **run, pass** at TASK-511 (inside the host matrix), 6 tests |
 | Local mTLS broker suite (TASK-510) | TASK-510 / TASK-511 | **run, pass** at TASK-511 with the §7.7 listener and the operator certificate set (`ha_broker_integration_tests` Passed 6.21 s); **exits 77** (ctest *Skipped*, listed as NOT RUN in the matrix summary) both without a broker and without certificate material, so the CI run with no mTLS broker is green without passing silently |
 | `python3 scripts/ci/check_migration_gates.py` | TASK-511 / TASK-516 | **run, pass** at TASK-511: `== 0 failure(s)`, including the new gates 5–7 (§7.8.1). The README pin gate failed on the untouched tree (§1) and is green since this task corrected the pin line |
-| HIL TASK-512–TASK-515 | operator | **not run** — manual stages, see §7.1–7.4 |
+| HIL TASK-512–TASK-515 | operator | TASK-512 **run, pass** (§7.1a) on 2026-12-12; TASK-513–TASK-515 **not run** yet — see §7.2–7.4 |
 
 ### 7.6 What TASK-500 did run on the device (and what it did not)
 
@@ -910,6 +1146,10 @@ this document (which changes no code):
   re-provision the certificates and the HA broker document (D6/TASK-508) before
   its own acceptance run; that handshake failure is exactly the **R3** lock-out
   the provisioning channel exists to resolve.
+
+**That lock-out is resolved.** TASK-512 re-provisioned the certificate material
+and the HA broker document, and closed the R3 gap on the target: the same
+board now completes the verified mTLS handshake and reaches `ONLINE` (§7.1a).
 
 ### 7.7 TASK-510 — the product mTLS broker integration test
 
@@ -1171,6 +1411,39 @@ The two slot images must differ in the application header, and the slot named
 by the boot log's `partition=` line must be the one the running image came
 from; a slot that reads back all `0xff` was never written and is not a usable
 rollback target. Record the sizes and hashes in the task record.
+
+#### 8.3.4a What TASK-512 executed (the on-device run of §8.3.3–§8.3.6)
+
+§8.3.3–§8.3.6 are the procedure; §7.1a is the evidence. The executed sequence,
+with the deviations the run needed:
+
+1. §8.3.3 baseline recorded (parent HEAD `34ab828`, gitlink and submodule
+   `0ac5328b02ff`, both worktrees clean). The `integration_id` read from the
+   unpacked `device.json` is `klc-kitchen-99`, so `--client-id` was passed
+   explicitly with that value in step 2a.
+2. §8.3.4 backups taken into
+   `/home/dima/projects/hq_workspace/backups/klc-20261212T013322Z/` and
+   verified with `sha256sum -c` — **before** any write. The storage read-back
+   for the next step is the backup itself (`klc_storage.bin` copied to
+   `/tmp/klc_storage_readback.littlefs`), so §8.3.3's extra `read_flash` of
+   `0x3A0000` is not repeated.
+3. §8.3.5 step 2a and 2b with `--skip-flash` and `--littlefs-tool
+   /home/dima/projects/hq_workspace/littlefs_util` (it is installed outside
+   the repository, so it is not on `PATH`), then the single `write_flash` of
+   step 2b's output at `0x3A0000`. Step 2b reported "no change" because 2a had
+   already written the HA document — running both is still correct and its
+   report proves the two tools agree on the same bytes.
+4. §8.3.6 with the HA profile selected per build (`-DHQ_PROFILE=homeassistant`,
+   so the default profile of the tree stays ThingsBoard for TASK-515), then the
+   configured flash + 1-minute monitor check and the OTA confirmation capture.
+
+One thing the procedure does not cover and the run had to add: the read-back of
+the **final** `otadata` after the last `idf.py flash`. `ota_data_initial.bin`
+re-points the selection at `ota_0` and erases the second entry again, so any
+slot state staged for the OTA evidence is gone afterwards. That is expected
+(§8.3.4's warning), but it means the OTA confirmation evidence must be captured
+**before** the last `idf.py flash`, or on the image that `idf.py flash` left
+behind — the latter boots `VALID` and cannot produce `PENDING_VERIFY` at all.
 
 #### 8.3.5 Step 2 — provision the documents (certificates first, then the switch)
 

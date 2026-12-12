@@ -541,6 +541,27 @@ confirmed; after the reset the bootloader selected the previous slot again
 actually reach `ONLINE` (broker credentials per TASK-508); it is exercised by
 TASK-512/TASK-515.
 
+**The `confirm` half has since passed** (TASK-512, after the device was
+provisioned with the HA certificate material — `docs/HA_MIGRATION_PLAN.md`
+§7.1a):
+
+```bash
+idf.py -DHQ_PROFILE=homeassistant fullclean && idf.py -DHQ_PROFILE=homeassistant build
+idf.py -p /dev/ttyUSB1 flash
+python3 tests/ota/hil_boot_confirm.py stage --slot ota_1 \
+  --image build/kitchen_led_controller.bin
+timeout 1m idf.py monitor -p /dev/ttyUSB1 > /tmp/klc_hil_ota_confirm.log
+python3 tests/ota/hil_boot_confirm.py check --expect confirm \
+  --log /tmp/klc_hil_ota_confirm.log --version 0.1.1
+```
+
+Observed: `state=PENDING_VERIFY`, then the four HA gates, then
+`tls --tls-connected(mqtt)--> online`, then `[osal_ota] Running OTA image
+confirmed` / `[ota_boot] Running OTA image confirmed` — the confirmation
+strictly after `ONLINE`, no confirmation before it, no `Backtrace:`; checker
+`== 0 failure(s)`.  Both halves of L5 are therefore recorded on the target,
+under the HA profile, with no `tb_ota_manager` in the image.
+
 A **manual serial flash** (`idf.py flash`) is *not* a `PENDING_VERIFY` boot: it
 writes the active slot and `ota_data_initial.bin`, so the image boots `VALID`
 and confirmation is not owed.  The confirmation invariant is still the same one
@@ -610,7 +631,10 @@ Two checks of the matrix are not part of the workflow at all and are run only
 when the operator has the material: the mTLS broker suite above, and every
 on-target stage of sections 8 and 8.1. The serial/HIL checks (flash, monitor,
 `Backtrace:` grep, OTA confirmation) are **not run** by CI — no runner has a
-device — and they are recorded as not run, never as passed.
+device — and they are recorded as not run, never as passed. They were run by
+hand at TASK-512 (`docs/HA_MIGRATION_PLAN.md` §7.1a: boot gates, verified mTLS
+connect, `ONLINE`, the `confirm` half of section 8.1a, no `Backtrace:`), whose
+log is the operator record, not a CI artefact.
 
 The platform suite is the pinned platform's own gate, not the product's; it is
 run here against the same tree for a full local verification:
