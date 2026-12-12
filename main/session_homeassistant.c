@@ -312,6 +312,14 @@ static hq_integration_connection_t ha_observe_connection(void)
  */
 static bool ha_start_integration(void)
 {
+    /* The product lamp type decides whether Home Assistant offers a colour
+     * picker: the integration advertises the RGB light and the application
+     * layer handles `set_color` and publishes `light.rgb` only together. */
+#if defined(CONFIG_KLC_LAMP_TYPE_RGB) && CONFIG_KLC_LAMP_TYPE_RGB
+    const bool rgb_lamp = true;
+#else
+    const bool rgb_lamp = false;
+#endif
     const hq_integration_config_t config = {
         .endpoint = s_params.endpoint,
         .integration_id = s_integration_id,
@@ -322,6 +330,7 @@ static bool ha_start_integration(void)
         .ca_path = s_params.ca_path,
         .client_cert_path = s_params.client_cert_path,
         .client_key_path = s_params.client_key_path,
+        .rgb_light = rgb_lamp,
     };
 
     hq_integration_result_t integration_status = hq_integration_init(&config);
@@ -337,6 +346,7 @@ static bool ha_start_integration(void)
         .ops = &HA_APPLICATION_OPS,
         .telemetry_period_ms = 0u,
         .now_ms = NULL,
+        .rgb = rgb_lamp,
     };
     ha_application_status_t application_status =
         ha_application_init(&application_config);

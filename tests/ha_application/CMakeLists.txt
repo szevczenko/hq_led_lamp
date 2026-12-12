@@ -145,8 +145,16 @@ add_executable(ha_application_conformance_tests
     ${HA_APP_TEST_SOURCES}
 )
 
+# The RGB light: `set_color`, the held colour, `light.rgb` of the state document
+# and the build without a colour output (ha_application_config_t::rgb).
+add_executable(ha_application_rgb_tests
+    ${CMAKE_CURRENT_LIST_DIR}/ha_application_rgb_test.c
+    ${HA_APP_TEST_SOURCES}
+)
+
 foreach(target ha_application_tests ha_application_overflow_tests
-              ha_application_command_tests ha_application_conformance_tests)
+              ha_application_command_tests ha_application_conformance_tests
+              ha_application_rgb_tests)
   target_include_directories(${target} PRIVATE
     ${HA_APP_INCLUDE_DIR}
     ${HQ_INTEGRATION_INCLUDE_DIR}
@@ -352,6 +360,9 @@ set_tests_properties(ha_application_command_tests PROPERTIES
 add_test(NAME ha_application_conformance_tests COMMAND ha_application_conformance_tests)
 set_tests_properties(ha_application_conformance_tests PROPERTIES
     LABELS "unit;ha_application")
+add_test(NAME ha_application_rgb_tests COMMAND ha_application_rgb_tests)
+set_tests_properties(ha_application_rgb_tests PROPERTIES
+    LABELS "unit;ha_application")
 add_test(NAME ha_broker_integration_tests COMMAND ha_broker_integration_tests)
 set_tests_properties(ha_broker_integration_tests PROPERTIES
     LABELS "integration;ha_application"
@@ -362,4 +373,5 @@ message(STATUS "Tests: Building Home Assistant state document test (ha_applicati
 message(STATUS "Tests: Building Home Assistant overflow suppression test (ha_application_overflow_tests)")
 message(STATUS "Tests: Building Home Assistant command test (ha_application_command_tests)")
 message(STATUS "Tests: Building Home Assistant discovery conformance test (ha_application_conformance_tests)")
+message(STATUS "Tests: Building Home Assistant RGB light test (ha_application_rgb_tests)")
 message(STATUS "Tests: Building Home Assistant mTLS broker integration test (ha_broker_integration_tests)")

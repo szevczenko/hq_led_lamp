@@ -32,7 +32,9 @@
  *       "connection_state": "online"
  *     }
  *
- * `light.on` and `light.brightness` are read from the state actually applied
+ * `light.on`, `light.brightness` (and, with #ha_application_config_t::rgb,
+ * `light.rgb`: `[red, green, blue]`, each `0..HA_APPLICATION_LIGHT_COLOR_MAX`)
+ * are read from the state actually applied
  * to the lamp output (lamp_control_get_applied_state()), `light.on` is the
  * electrical state (`power && brightness > 0`), `pwm_duty` is the applied duty
  * in #LAMP_DUTY_SCALE units and `uptime_ms` the monotonic clock.  The document
@@ -67,6 +69,7 @@
  * | --- | --- | --- |
  * | `set_light` | `{"payload":"ON"}` / `{"payload":"OFF"}` (Home Assistant's own payload) or `{"on":true\|false}` | switches the lamp |
  * | `set_brightness` | `{"brightness":0..HQ_INTEGRATION_LIGHT_BRIGHTNESS_MAX}` | sets the brightness; 0 is off |
+ * | `set_color` (only with #ha_application_config_t::rgb) | `{"red":0..255,"green":0..255,"blue":0..255}` | sets the colour; the power state and the brightness are unchanged; all three channels 0 is rejected |
  *
  * #ha_application_on_command() is the handler registered with
  * `hq_integration_on_command()`; it validates the payload (bounded length,
@@ -76,12 +79,15 @@
  * reason.  Nothing is clamped: a value outside the range is rejected and the
  * lamp keeps its state.
  *
- * An accepted command always leaves the RGB channels at full scale
- * (#HA_APPLICATION_RGB_CHANNEL_LEVEL): the light entity has no colour command,
- * so the brightness alone sets the output of every build.  The applied channel
- * levels the module does *not* hold are the ones the lamp starts with — zeros
- * on an RGB build — and an RGB channel at 0 scales its duty to 0, which would
- * make every command answer `on:true` while the lamp stayed dark.
+ * An accepted command on a single-channel build (or on an RGB build without
+ * #ha_application_config_t::rgb) always leaves the RGB channels at full scale
+ * (#HA_APPLICATION_RGB_CHANNEL_LEVEL): that light entity has no colour command,
+ * so the brightness alone sets the output.  With `rgb` set, the colour the lamp
+ * holds is kept by every command and only `set_color` changes it; a lamp that
+ * holds no colour yet (the zeros lamp_control_init() leaves behind) uses full
+ * scale on all three channels, i.e. white.  An RGB channel at 0 scales its duty
+ * to 0, which would make every command answer `on:true` while the lamp stayed
+ * dark, so the channel levels always come from the command path.
  *
  * The payload never reaches a log or the response: an accepted response
  * carries only the applied `light.on` / `light.brightness` / `pwm_duty`
@@ -212,6 +218,15 @@ extern "C" {
 #define HA_APPLICATION_COMMAND_SET_BRIGHTNESS "set_brightness"
 
 /**
+ * @brief `set_color` command name of the platform RGB light entity (only
+ *        handled when #ha_application_config_t::rgb is set).
+ */
+#define HA_APPLICATION_COMMAND_SET_COLOR "set_color"
+
+/** @brief Upper bound (inclusive) of every channel of `light.rgb` / `set_color`. */
+#define HA_APPLICATION_LIGHT_COLOR_MAX HQ_INTEGRATION_LIGHT_COLOR_MAX
+
+/**
  * @brief Minimum interval (ms) between two command-triggered state
  *        publications.
  *
@@ -326,6 +341,15 @@ typedef struct ha_application_config {
     uint32_t telemetry_period_ms;
     /** Clock provider; NULL = the OSAL monotonic clock. */
     ha_application_now_fn_t now_ms;
+    /**
+     * The lamp has a colour output (`CONFIG_KLC_LAMP_TYPE_RGB`): the state
+     * document carries `light.rgb`, the `set_color` command is handled and a
+     * command that does not name a colour keeps the held one.  False keeps
+     * the white-at-brightness behaviour of a single-channel lamp.  It must
+     * match `hq_integration_config_t::rgb_light` of the integration, which
+     * is what makes Home Assistant offer the colour picker.
+     */
+    bool rgb;
 } ha_application_config_t;
 
 /* --------------------------------------------------------------------- */

@@ -346,6 +346,17 @@ on `.../cmd/<name>/res`; a duplicate answer is `{"ok":true,"applied":false,...}`
 so a retransmission cannot re-energize anything.  The full contract, the wire
 topics and the test inventory are in `components/ha_application/README.md`.
 
+**RGB lamp.** With `CONFIG_KLC_LAMP_TYPE_RGB=y` (the tracked default in
+`sdkconfig.defaults`; set the three pins `CONFIG_KLC_LED_RGB_GPIO_R/G/B` to the
+board) the same light entity is an **RGB light**: Home Assistant shows a colour
+picker next to the brightness slider.  The state document then carries
+`light.rgb` (`[red, green, blue]`) and the device answers the `set_color`
+command (`{"red":…,"green":…,"blue":…}`, each `0..255`); colour and brightness
+are independent, and a single-channel build (`CONFIG_KLC_LAMP_TYPE_PWM`) keeps
+the plain dimmable light.  The colour needs the platform revision with
+`hq_integration_config_t::rgb_light` (`platform/hq_platform`, branch
+`feature/ha-rgb-light`).
+
 ### Availability: birth message, clean shutdown and last will (D4)
 
 The platform owns availability; the product registers no will of its own

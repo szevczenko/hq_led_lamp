@@ -94,6 +94,27 @@ serialization overflow **suppresses the publish** and never emits truncated
 JSON (`ha_application.c:313–319`).  The two extra top-level members are safe
 because Home Assistant only reads what its discovery documents template.
 
+### The RGB light (`CONFIG_KLC_LAMP_TYPE_RGB`)
+
+The session sets `ha_application_config_t::rgb` and
+`hq_integration_config_t::rgb_light` together from `CONFIG_KLC_LAMP_TYPE_RGB`
+(`main/session_homeassistant.c`), so Home Assistant offers a **colour picker**
+exactly when the lamp has three channels; a single-channel build is unchanged
+(no colour member, `set_color` unhandled).  The platform describes the colour
+with its `rgb_*` discovery keys and reads it from the same state document:
+
+| Part | Wire shape |
+| --- | --- |
+| state member `light.rgb` | `[red, green, blue]`, each `0..255` — the colour the lamp holds (white `[255,255,255]` before any colour was commanded); the discovery template `{{ value_json.light.rgb \| join(',') }}` renders it |
+| command `.../cmd/set_color` | `{"red":0..255,"green":0..255,"blue":0..255}` — integers only; a missing member, a wrong type, a value outside `0..255` or all three channels at 0 is rejected (`"missing payload member"`, `"wrong type"`, `"out of range"` with `"max":255`, `"all channels zero"`) |
+| answer on `.../cmd/<name>/res` | the usual applied record plus `"rgb":[r,g,b]` |
+
+Colour and brightness are separate: Home Assistant sends the colour at full
+brightness and the brightness on `set_brightness`, so `set_color` changes the
+colour only (power and brightness are kept, a dark lamp stays dark until the
+`set_light ON` that follows) and every other command keeps the held colour.  The
+output of each channel is `brightness × channel / 255`.
+
 ### Command handling, per command
 
 The platform's discovery documents declare the two writable surfaces of the

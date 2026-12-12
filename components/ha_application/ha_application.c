@@ -115,6 +115,7 @@
 typedef struct ha_app_module {
     bool                 initialized;
     bool                 connected;
+    bool                 rgb;       /**< The lamp has a colour (config->rgb). */
     ha_application_ops_t ops;
     uint32_t             telemetry_period_ms;
     ha_application_now_fn_t now_ms;
@@ -133,9 +134,34 @@ static ha_app_module_t s_ha;
 typedef struct ha_app_snapshot {
     bool        on;
     uint8_t     brightness; /* 0..HA_APPLICATION_LIGHT_BRIGHTNESS_MAX */
+    uint8_t     rgb[3];     /* effective colour, see ha_app_effective_colour() */
     lamp_duty_t duty;       /* LAMP_DUTY_MIN..LAMP_DUTY_MAX */
     uint32_t    uptime_ms;
 } ha_app_snapshot_t;
+
+/**
+ * @brief The colour an RGB lamp shows (or would show when switched on).
+ *
+ * lamp_control_init() leaves every channel at 0, which is "no colour held yet":
+ * the first command then uses full scale on all three channels (white), the
+ * same level a lamp without a colour command always uses.  Any other applied
+ * record is the held colour, so a lamp switched off and on again returns to it.
+ */
+static void ha_app_effective_colour(const lamp_applied_state_t *applied,
+                                    uint8_t out[3])
+{
+    if ((applied->red == 0u) && (applied->green == 0u) &&
+        (applied->blue == 0u))
+    {
+        out[0] = (uint8_t)HA_APPLICATION_RGB_CHANNEL_LEVEL;
+        out[1] = (uint8_t)HA_APPLICATION_RGB_CHANNEL_LEVEL;
+        out[2] = (uint8_t)HA_APPLICATION_RGB_CHANNEL_LEVEL;
+        return;
+    }
+    out[0] = applied->red;
+    out[1] = applied->green;
+    out[2] = applied->blue;
+}
 
 /* --------------------------------------------------------------------- */
 /* Helpers                                                                */
@@ -223,6 +249,7 @@ static bool ha_app_capture_locked(ha_app_snapshot_t *out)
 
     out->on = applied.output_active;
     out->brightness = applied.brightness_percent;
+    ha_app_effective_colour(&applied, out->rgb);
     out->duty = LAMP_DUTY_MIN;
     if (applied.output_active &&
         (lamp_duty_from_brightness(applied.brightness_percent, &out->duty) !=
@@ -276,8 +303,11 @@ static void ha_app_publish_document(void)
     ha_app_snapshot_t snap;
     hq_integration_result_t result;
     char buf[HA_APPLICATION_STATE_MAX_BYTES];
+    char rgb_member[32];
+    bool rgb;
     int written;
 
+    rgb_member[0] = '\0';
     osal_mutex_take(s_ha.lock);
     if (!s_ha.initialized || !s_ha.connected)
     {
@@ -285,6 +315,7 @@ static void ha_app_publish_document(void)
         return;
     }
     ops = s_ha.ops;
+    rgb = s_ha.rgb;
     if (!ha_app_capture_locked(&snap))
     {
         osal_mutex_give(s_ha.lock);
@@ -297,14 +328,22 @@ static void ha_app_publish_document(void)
         return;
     }
 
+    if (rgb)
+    {
+        (void)snprintf(rgb_member, sizeof(rgb_member), ",\"rgb\":[%u,%u,%u]",
+                       (unsigned)snap.rgb[0], (unsigned)snap.rgb[1],
+                       (unsigned)snap.rgb[2]);
+    }
+
     written = snprintf(buf, sizeof(buf),
-                       "{\"light\":{\"on\":%s,\"brightness\":%u},"
+                       "{\"light\":{\"on\":%s,\"brightness\":%u%s},"
                        "\"state\":\"%s\","
                        "\"uptime_ms\":%lu,"
                        "\"pwm_duty\":%lu,"
                        "\"connection_state\":\"%s\"}",
                        snap.on ? "true" : "false",
                        (unsigned)snap.brightness,
+                       rgb_member,
                        HA_APPLICATION_CONNECTION_STATE_ONLINE,
                        (unsigned long)snap.uptime_ms,
                        (unsigned long)snap.duty,
@@ -362,6 +401,7 @@ static void ha_app_force_inactive(const char *reason)
 #define HA_APPLICATION_REASON_RANGE "out of range"
 #define HA_APPLICATION_REASON_HARDWARE "hardware failure"
 #define HA_APPLICATION_REASON_BLOCKED "fail-off latched"
+#define HA_APPLICATION_REASON_BLACK "all channels zero"
 
 /** @brief Payload classification of one command. */
 typedef enum ha_app_parse {
@@ -369,7 +409,9 @@ typedef enum ha_app_parse {
     HA_APP_PARSE_INVALID,  /**< Not a JSON object, or an unsupported member value. */
     HA_APP_PARSE_MISSING,  /**< The required member is absent. */
     HA_APP_PARSE_TYPE,     /**< The member has the wrong JSON type. */
-    HA_APP_PARSE_RANGE     /**< A numeric member is outside its documented range. */
+    HA_APP_PARSE_RANGE,    /**< A numeric member is outside its documented range. */
+    HA_APP_PARSE_COLOUR_RANGE, /**< A colour channel is outside 0..255. */
+    HA_APP_PARSE_BLACK     /**< The colour has all three channels at 0. */
 } ha_app_parse_t;
 
 /** @brief Write a rejection response and return the matching command result. */
@@ -387,14 +429,13 @@ static hq_integration_command_result_t ha_app_respond_error(char *response_json,
 
 /** @brief Write the out-of-range rejection (the discovered range is the answer). */
 static hq_integration_command_result_t ha_app_respond_range_error(
-    char *response_json, size_t response_size)
+    char *response_json, size_t response_size, int max)
 {
     if ((response_json != NULL) && (response_size > 0u))
     {
         (void)snprintf(response_json, response_size,
                        "{\"ok\":false,\"error\":\"%s\",\"min\":0,\"max\":%d}",
-                       HA_APPLICATION_REASON_RANGE,
-                       (int)HA_APPLICATION_LIGHT_BRIGHTNESS_MAX);
+                       HA_APPLICATION_REASON_RANGE, max);
     }
     return HQ_INTEGRATION_COMMAND_REJECTED;
 }
@@ -414,7 +455,15 @@ static hq_integration_command_result_t ha_app_respond_parse_error(
         return ha_app_respond_error(response_json, response_size,
                                     HA_APPLICATION_REASON_TYPE);
     case HA_APP_PARSE_RANGE:
-        return ha_app_respond_range_error(response_json, response_size);
+        return ha_app_respond_range_error(
+            response_json, response_size,
+            (int)HA_APPLICATION_LIGHT_BRIGHTNESS_MAX);
+    case HA_APP_PARSE_COLOUR_RANGE:
+        return ha_app_respond_range_error(
+            response_json, response_size, (int)HA_APPLICATION_LIGHT_COLOR_MAX);
+    case HA_APP_PARSE_BLACK:
+        return ha_app_respond_error(response_json, response_size,
+                                    HA_APPLICATION_REASON_BLACK);
     case HA_APP_PARSE_INVALID:
     default:
         return ha_app_respond_error(response_json, response_size,
@@ -434,6 +483,17 @@ static hq_integration_command_result_t ha_app_respond_applied(
     const lamp_applied_state_t *applied, bool applied_changed)
 {
     lamp_duty_t duty = LAMP_DUTY_MIN;
+    char rgb_member[32];
+
+    rgb_member[0] = '\0';
+    if (s_ha.rgb)
+    {
+        uint8_t rgb[3];
+
+        ha_app_effective_colour(applied, rgb);
+        (void)snprintf(rgb_member, sizeof(rgb_member), ",\"rgb\":[%u,%u,%u]",
+                       (unsigned)rgb[0], (unsigned)rgb[1], (unsigned)rgb[2]);
+    }
 
     if (applied->output_active &&
         (lamp_duty_from_brightness(applied->brightness_percent, &duty) !=
@@ -448,19 +508,19 @@ static hq_integration_command_result_t ha_app_respond_applied(
         {
             (void)snprintf(response_json, response_size,
                            "{\"ok\":true,\"on\":%s,\"brightness\":%u,"
-                           "\"pwm_duty\":%lu}",
+                           "\"pwm_duty\":%lu%s}",
                            applied->output_active ? "true" : "false",
                            (unsigned)applied->brightness_percent,
-                           (unsigned long)duty);
+                           (unsigned long)duty, rgb_member);
         }
         else
         {
             (void)snprintf(response_json, response_size,
                            "{\"ok\":true,\"applied\":false,\"on\":%s,"
-                           "\"brightness\":%u,\"pwm_duty\":%lu}",
+                           "\"brightness\":%u,\"pwm_duty\":%lu%s}",
                            applied->output_active ? "true" : "false",
                            (unsigned)applied->brightness_percent,
-                           (unsigned long)duty);
+                           (unsigned long)duty, rgb_member);
         }
     }
     return HQ_INTEGRATION_COMMAND_ACCEPTED;
@@ -558,6 +618,46 @@ static ha_app_parse_t ha_app_parse_brightness(const cJSON *root, uint8_t *out)
 }
 
 /**
+ * @brief Parse the `set_color` payload into three channel levels.
+ *
+ * Every channel must be present, a JSON number and an integer inside
+ * `0..HA_APPLICATION_LIGHT_COLOR_MAX` (never clamped or truncated).  Three
+ * zero channels are rejected: such a colour would leave a lamp that reports
+ * `on` electrically dark, which Home Assistant cannot show.
+ */
+static ha_app_parse_t ha_app_parse_colour(const cJSON *root, uint8_t out[3])
+{
+    static const char *const keys[3] = { "red", "green", "blue" };
+
+    for (size_t index = 0u; index < 3u; index++)
+    {
+        const cJSON *member = cJSON_GetObjectItemCaseSensitive(root, keys[index]);
+
+        if (member == NULL)
+        {
+            return HA_APP_PARSE_MISSING;
+        }
+        if (!cJSON_IsNumber(member))
+        {
+            return HA_APP_PARSE_TYPE;
+        }
+        if ((member->valuedouble < 0.0) ||
+            (member->valuedouble > (double)HA_APPLICATION_LIGHT_COLOR_MAX) ||
+            ((double)member->valueint != member->valuedouble))
+        {
+            return HA_APP_PARSE_COLOUR_RANGE;
+        }
+        out[index] = (uint8_t)member->valueint;
+    }
+
+    if ((out[0] == 0u) && (out[1] == 0u) && (out[2] == 0u))
+    {
+        return HA_APP_PARSE_BLACK;
+    }
+    return HA_APP_PARSE_OK;
+}
+
+/**
  * @brief Read the applied state, falling back to the safe off record.
  *
  * The lamp is the source of truth; a lamp that cannot report its state (not
@@ -589,21 +689,27 @@ static void ha_app_read_applied(lamp_applied_state_t *out)
  * the members it names: `set_light` changes the power state and leaves the
  * brightness alone (a lamp switched off and on again returns to the brightness
  * the user picked), and `set_brightness` changes the brightness only.  Every
- * RGB channel of a build that has them is left at full scale
+ * RGB channel of a build without a colour output is left at full scale
  * (#HA_APPLICATION_RGB_CHANNEL_LEVEL): the platform light entity commands the
  * power state and the brightness only, and a channel left at the
  * lamp_control_init() zero would scale the duty to 0 and keep the lamp dark.
+ * With a colour output (`s_ha.rgb`) the held colour is kept (white when none is
+ * held yet) and only an explicit @p colour changes it.
  *
  * A command that asks for the state the output already holds is answered
  * without touching the hardware, so a retransmitted command cannot re-energize
  * anything and cannot produce a second state publication.
+ *
+ * @param colour Three channel levels to apply, or NULL to keep the held colour.
  */
 static hq_integration_command_result_t ha_app_apply_command(
-    bool power, uint8_t brightness, char *response_json, size_t response_size)
+    bool power, uint8_t brightness, const uint8_t *colour, char *response_json,
+    size_t response_size)
 {
     lamp_applied_state_t applied;
     lamp_state_t desired;
     lamp_status_t status;
+    uint8_t held_colour[3];
     bool changed;
     bool duplicate;
 
@@ -619,23 +725,40 @@ static hq_integration_command_result_t ha_app_apply_command(
     }
 
     ha_app_read_applied(&applied);
+    ha_app_effective_colour(&applied, held_colour);
 
     desired.power = power;
     desired.brightness_percent = brightness;
-    /* The platform light entity has no colour command, so the channels always
-     * hold full scale and the commanded brightness alone sets the output.
-     * Preserving the applied record instead would keep the zeros
-     * lamp_control_init() leaves behind, which scale the duty to 0 on every
-     * channel of an RGB build (lamp_control.c applies
-     * (brightness * level + 127) / 255 per channel). */
-    desired.red = HA_APPLICATION_RGB_CHANNEL_LEVEL;
-    desired.green = HA_APPLICATION_RGB_CHANNEL_LEVEL;
-    desired.blue = HA_APPLICATION_RGB_CHANNEL_LEVEL;
+    /* Without a colour output the channels always hold full scale and the
+     * commanded brightness alone sets the output.  Preserving the applied
+     * record instead would keep the zeros lamp_control_init() leaves behind,
+     * which scale the duty to 0 on every channel of an RGB build
+     * (lamp_control.c applies (brightness * level + 127) / 255 per channel). */
+    if (!s_ha.rgb)
+    {
+        desired.red = HA_APPLICATION_RGB_CHANNEL_LEVEL;
+        desired.green = HA_APPLICATION_RGB_CHANNEL_LEVEL;
+        desired.blue = HA_APPLICATION_RGB_CHANNEL_LEVEL;
+    }
+    else
+    {
+        const uint8_t *levels = (colour != NULL) ? colour : held_colour;
+
+        desired.red = levels[0];
+        desired.green = levels[1];
+        desired.blue = levels[2];
+    }
 
     duplicate = (applied.power == desired.power) &&
                 (applied.brightness_percent == desired.brightness_percent) &&
                 (applied.output_active ==
                  (desired.power && (desired.brightness_percent > 0u)));
+    if (duplicate && s_ha.rgb)
+    {
+        duplicate = (held_colour[0] == desired.red) &&
+                    (held_colour[1] == desired.green) &&
+                    (held_colour[2] == desired.blue);
+    }
 
     changed = false;
     if (!duplicate)
@@ -679,9 +802,21 @@ static hq_integration_command_result_t ha_app_apply_command(
 
     if (changed)
     {
-        osal_log_info("[ha_app] command applied: on=%s brightness=%u",
-                      applied.output_active ? "on" : "off",
-                      (unsigned)applied.brightness_percent);
+        if (s_ha.rgb)
+        {
+            osal_log_info("[ha_app] command applied: on=%s brightness=%u "
+                          "rgb=%u,%u,%u",
+                          applied.output_active ? "on" : "off",
+                          (unsigned)applied.brightness_percent,
+                          (unsigned)desired.red, (unsigned)desired.green,
+                          (unsigned)desired.blue);
+        }
+        else
+        {
+            osal_log_info("[ha_app] command applied: on=%s brightness=%u",
+                          applied.output_active ? "on" : "off",
+                          (unsigned)applied.brightness_percent);
+        }
     }
 
     return ha_app_respond_applied(response_json, response_size, &applied,
@@ -698,6 +833,8 @@ ha_application_on_command(const hq_integration_command_t *command,
     size_t payload_len;
     bool power = false;
     uint8_t brightness = 0u;
+    uint8_t colour[3] = { 0u, 0u, 0u };
+    bool colour_command;
 
     (void)user_data;
 
@@ -706,15 +843,21 @@ ha_application_on_command(const hq_integration_command_t *command,
         return HQ_INTEGRATION_COMMAND_UNHANDLED;
     }
 
-    /* Bounds before anything else: a name that cannot be one of the two
-     * platform commands is not this entity's command at all. */
+    /* Bounds before anything else: a name that cannot be one of the platform
+     * commands is not this entity's command at all. */
     if (strlen(command->name) > HA_APPLICATION_COMMAND_NAME_MAX_LEN)
     {
         return HQ_INTEGRATION_COMMAND_UNHANDLED;
     }
 
+    /* `set_color` belongs to the RGB light only: a build without a colour
+     * output never advertised it, so the name stays unhandled there. */
+    colour_command = s_ha.rgb &&
+                     (strcmp(command->name, HA_APPLICATION_COMMAND_SET_COLOR) == 0);
+
     if ((strcmp(command->name, HA_APPLICATION_COMMAND_SET_LIGHT) != 0) &&
-        (strcmp(command->name, HA_APPLICATION_COMMAND_SET_BRIGHTNESS) != 0))
+        (strcmp(command->name, HA_APPLICATION_COMMAND_SET_BRIGHTNESS) != 0) &&
+        !colour_command)
     {
         return HQ_INTEGRATION_COMMAND_UNHANDLED;
     }
@@ -772,8 +915,28 @@ ha_application_on_command(const hq_integration_command_t *command,
                     (uint8_t)HA_APPLICATION_PROFILE_DEFAULT_BRIGHTNESS;
             }
         }
-        return ha_app_apply_command(power, brightness, response_json,
+        return ha_app_apply_command(power, brightness, NULL, response_json,
                                     response_size);
+    }
+
+    if (colour_command)
+    {
+        lamp_applied_state_t applied;
+
+        parsed = ha_app_parse_colour(root, colour);
+        cJSON_Delete(root);
+        if (parsed != HA_APP_PARSE_OK)
+        {
+            return ha_app_respond_parse_error(parsed, response_json,
+                                              response_size);
+        }
+
+        /* `set_color` commands the colour only: the power state and the
+         * brightness the lamp holds are kept (Home Assistant sends the colour
+         * at full brightness and the brightness on its own command). */
+        ha_app_read_applied(&applied);
+        return ha_app_apply_command(applied.power, applied.brightness_percent,
+                                    colour, response_json, response_size);
     }
 
     parsed = ha_app_parse_brightness(root, &brightness);
@@ -785,8 +948,8 @@ ha_application_on_command(const hq_integration_command_t *command,
 
     /* The documented effect: brightness 0 is off, any other value switches the
      * lamp on. */
-    return ha_app_apply_command(brightness > 0u, brightness, response_json,
-                                response_size);
+    return ha_app_apply_command(brightness > 0u, brightness, NULL,
+                                response_json, response_size);
 }
 
 bool ha_application_has_applied_command(void)
@@ -837,6 +1000,7 @@ ha_application_status_t ha_application_init(const ha_application_config_t *confi
     }
 
     s_ha.ops = *config->ops;
+    s_ha.rgb = config->rgb;
     s_ha.telemetry_period_ms = ha_app_bounded_period(config->telemetry_period_ms);
     s_ha.now_ms = config->now_ms;
     s_ha.connected = false;
@@ -860,6 +1024,7 @@ void ha_application_deinit(void)
     osal_mutex_take(s_ha.lock);
     s_ha.initialized = false;
     s_ha.connected = false;
+    s_ha.rgb = false;
     s_ha.last_publish_ms = 0u;
     s_ha.has_applied_command = false;
     s_ha.command_publish_due = false;
