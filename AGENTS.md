@@ -40,6 +40,26 @@ Repo-specific facts that cost time to rediscover. Nothing here overrides
    last `idf.py flash`: `ota_data_initial.bin` re-selects `ota_0` as `VALID` and
    erases the staged entry.
 
+## Capturing a specific boot (reset/restart cases)
+
+* `idf.py monitor` does not reliably reset-and-capture: a reader started *after*
+  the reset loses the ROM banner and the `Firmware:` line. Open `/dev/ttyUSB1`
+  at 115200 with pyserial, hold `RTS` low ~250 ms, then read ~40 s — the capture
+  then starts at `rst:0x1 (POWERON_RESET)`.
+* `tests/ota/hil_boot_confirm.py stage` leaves the chip in the ROM loader
+  (`--after no_reset`), so the **next** reset is the only boot that can confirm,
+  and `idf.py flash` (re)writes `ota_data_initial.bin`, destroying the staged
+  entry. Order: flash → stage → reset.
+* The broker host (`home-assistance.local`, `192.168.1.2`) is reachable but not
+  administrable (no SSH key, no `sudo`). To force an **unclean** device
+  disconnect, connect a second MQTT client with the device's client id
+  (`mosquitto_sub -i klc-kitchen-99 …`): the broker closes the older session and
+  the will fires exactly as on a broker stop. Keep re-taking the id to hold the
+  device out; stop and it reconnects by itself.
+* The lamp is RGB (`CONFIG_KLC_LAMP_TYPE_RGB`) on GPIO 18/19/21, so a "bright"
+  answer needs a non-zero level per channel; observe the physical state through
+  HA (`light.klc_kitchen_99_light`) rather than assuming.
+
 ## Gotchas
 
 * `idf.py flash` always writes `ota_0`; a confirmed `ota_1` image is de-selected.

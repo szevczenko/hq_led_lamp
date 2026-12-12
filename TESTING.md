@@ -541,6 +541,42 @@ confirmed; after the reset the bootloader selected the previous slot again
 actually reach `ONLINE` (broker credentials per TASK-508); it is exercised by
 TASK-512/TASK-515.
 
+### 8.1b Staging and the restart/connection-loss rehearsal (TASK-514)
+
+Two constraints of `hil_boot_confirm.py stage` that cost time and are not
+obvious from its `--help`, both hit during TASK-514:
+
+* `stage` leaves the chip in the ROM loader (`--after no_reset`), so the **next**
+  reset is the only boot that can confirm. Capture it by opening the serial port
+  *before* releasing reset — a reader started after the reset loses the ROM
+  banner and the `Firmware:` line the checker anchors on. Open `/dev/ttyUSB1` at
+  115200, hold `RTS` low ~250 ms, then read for ~40 s.
+* `idf.py flash` rewrites `ota_data_initial.bin`, which re-selects `ota_0` as
+  `VALID` and destroys the staged entry: flash first, then stage. Repeating the
+  confirm case on a freshly flashed image therefore means flashing, staging, and
+  only then resetting.
+
+TASK-514 also rehearsed, on the same device and image, the connection-loss cases
+no host test covers (`docs/HA_MIGRATION_PLAN.md` §7.3a.3–7.3a.6):
+
+* **an unclean broker-side disconnect** — a second MQTT client taking the
+  device's own client id, which is how a broker stop looks to the device when the
+  broker host cannot be administered. The retained `offline` will fires, Home
+  Assistant marks all three entities `unavailable` within the same second, and
+  four consecutive backoff retries each republish discovery, the will and
+  `online`;
+* **a wrong trust anchor** — a storage image whose only change is
+  `/cert/ca.crt`: every attempt ends `tls --tls-failed → safe-off` with an X.509
+  error, `retry-due` keeps the 2 s/30 s backoff, and no `mqtt://` endpoint ever
+  appears in the log;
+* **retained documents as observed** — a fresh verified subscriber receives only
+  the availability document, so the state/discovery retains (and the un-retained
+  `online`) remain the platform gap of `docs/HA_MIGRATION_PLAN.md` §8.2.
+
+The device must be left with the original storage image and the HA profile
+flashed; TASK-514 verified the restore with a `read_flash` SHA-256 comparison
+against the pre-case read-back.
+
 **The `confirm` half has since passed** (TASK-512, after the device was
 provisioned with the HA certificate material — `docs/HA_MIGRATION_PLAN.md`
 §7.1a):

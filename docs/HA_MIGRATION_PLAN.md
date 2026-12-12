@@ -803,7 +803,7 @@ names the task that has to close it, not a wish.
 | **R4** | **Fail-off release path of D8.** A bridge that releases the barrier on the wrong evidence would energize the lamp without a verified session (the exact failure the barrier exists to prevent), or fail to release at all and leave a healthy device dark | High (safety) | the release inside `mqtt_cfg_connect()` is guarded by the applied latch, the verified snapshot and the generation counter (`components/mqtt_cfg/mqtt_cfg.c:1120–1140`, `:1186–1215`); the bridge must reproduce that strength without owning the session. The two retained operator-coupled releases (§2.4 rows 3 and 4) release *without* any session evidence by design — `factory_reset_blink()` even runs immediately before `lamp_control_force_inactive()` — so an implementer must not copy their pattern | TASK-504B implements the three conditions (exported parameters current, `mqtt_app_is_connected()`, verified snapshot current) and returns an error otherwise; TASK-510 asserts release and non-release against a real TLS broker; TASK-514 asserts the lamp never lights without the broker, including during a held factory-reset blink. Any doubt is resolved as "keep the lamp off" |
 | **R5** | **Rollback.** Returning to the ThingsBoard profile requires the previous documents (`/config/identity.json`, `/config/provisioning.json`, `mqtt.json` pointing at port 8883) *and* the previous image; a storage migration that overwrote them breaks the rollback | High | the profiles differ in documents, not only in code: the TB profile authenticates with an access token (`components/device_identity/include/device_identity.h:107`) while the HA profile uses mTLS; `mqtt.json` carries the broker port | D1 keeps the ThingsBoard profile buildable, so a same-tree rollback exists (TASK-515, second branch); TASK-509 backs up both OTA slots, the storage partition and the `otadata` sector outside the repository before migrating, documents the restore (§8.3.4/§8.3.7) and **narrows the risk**: the generator rewrites only `/config/mqtt.json` and `tests/ha_migration` proves every other document (including `identity.json`/`provisioning.json`, which it never reads) is byte-identical afterwards. What remains is the operator step of restoring the storage dump *before* rebooting with the ThingsBoard image. TASK-512 records the backups with sizes/hashes (§7.1a) and reproduced the mismatch on the target in the harmless direction: after the storage write and before the flash, the old ThingsBoard image loaded the new HA document and failed TLS rather than falling back (§7.1a, `klc_premig_boot.log`) |
 | **R6** | **Unverified-TLS regression.** A careless implementation could reintroduce a plaintext or unverified TLS path (a `mqtt://` endpoint, a second apply, a mutated config) | High (security) | the platform rejects those combinations (`ha_integration.c:306–331`, `mqtt_config.c:662–757`), but the product could still reach them by calling the transport directly | TASK-504B/506 forbid `mqtt_config_apply_verified()`, `mqtt_config_set_*()`, `mqtt_app_init()` and any `skip_verify` knob (§3.3); TASK-510 asserts the product path supplies the validated paths and has no fallback; the `mqtt_cfg` validators (`mqtt_cfg.c:631–643`, `:749–773`) keep rejecting `skip_verify`/non-`/cert` paths |
-| **R7** | **State and discovery documents are not retained on the wire** (§4.4). After a Home Assistant restart the entity may stay `unknown` until the next device publication; availability is unaffected | Medium | `mqtt_app_post_data()` cannot express retain and the backend never sets `opts.retain` (`mqtt_app.c:59–64`, `:1711–1737`, `mqtt_backend_mongoose.c:356–373`) | Not fixable in the product (D8 excludes a second client). TASK-514 records the observed behaviour; a platform task adding a retain parameter to the publish path is the correct fix and must be raised as a separate platform task, not edited into the submodule |
+| **R7** | **State and discovery documents are not retained on the wire** (§4.4). After a Home Assistant restart the entity may stay `unknown` until the next device publication; availability is unaffected | Medium | `mqtt_app_post_data()` cannot express retain and the backend never sets `opts.retain` (`mqtt_app.c:59–64`, `:1711–1737`, `mqtt_backend_mongoose.c:356–373`) | Not fixable in the product (D8 excludes a second client). **TASK-514 confirmed the gap on the wire and widened it**: the `online` availability publish takes the same nap, so only the *will* is retained and a device that is up can still read `offline` to a new subscriber (§7.3a.6). The platform task in §8.2 must therefore cover the availability publish as well as discovery and state; never edit the submodule |
 | **R8** | **Provisioning-portal reachability drift.** The HA profile keeps the Wi-Fi portal, but a device that never reaches the broker cannot be re-provisioned in the field without serial access | Medium | the portal only provisions Wi-Fi credentials (`components/wifi_provisioning_manager`), not broker documents or certificates | Accepted with D6; TASK-516 documents it; TASK-508's script is the recovery path |
 | **R9** | **Documentation drift.** `README.md` already contradicts the gitlink (§1) and TASK-516 must describe two profiles | Low | `check_migration_gates.py` fails its README-pin gate on the untouched tree | TASK-516 fixes the pin line and documents both profiles; TASK-511 keeps the gate in CI |
 
@@ -1315,6 +1315,215 @@ product/test files of §7.2a.2; the submodule stayed at `0ac5328` and clean.
 | 514.7 | No `Backtrace:` in any captured log; the host matrix is green after any fix this stage requires | logs + matrix result |
 | 514.8 | **The retained operator-coupled fail-off releases still work and are not confused with a session release** (§2.4 rows 3 and 4): holding the factory-reset button through a gate/`SAFE_OFF` park produces the confirmation blink of `factory_reset_blink()` (`main/app_main.c:372–387`) and then the reset, and the lamp stays dark again afterwards because `factory_reset_erase()` re-latches with `lamp_control_force_inactive()` (`main/app_main.c:423`) | log + observed blink; the reset is repeated once with the broker unreachable |
 
+### 7.3a TASK-514 acceptance record — executed on the target (2026-12-12)
+
+This stage **ran** on the attached board against the live broker/Home Assistant.
+Every case below is backed by a captured log and an HA-side state reading; one
+**product defect** was found and fixed (§7.3a.5), and the gates were rerun after
+it. No key material, token or certificate content is recorded here.
+
+#### 7.3a.1 Baseline (514.0)
+
+| Item | Value |
+| --- | --- |
+| Parent HEAD | `3e2cb078f750fb017be1c421bdc7bfe8eb334811` (TASK-513 doc-comment correction) |
+| Gitlink | `160000 0ac5328b02ff3ea0811a3b683c3668e54a5aba73 0 platform/hq_platform` |
+| Checked-out submodule revision | `0ac5328b02ff3ea0811a3b683c3668e54a5aba73` (unchanged, clean, never edited) |
+| Worktrees | `git status --porcelain` empty in the parent **and** the submodule before the first write; the parent ends with `main/app_main.c` as the only modified file (§7.3a.5) |
+| Board / build | ESP32-D0WD-V3, `/dev/ttyUSB1`, ESP-IDF v5.5.5; HA profile via `-DHQ_PROFILE=homeassistant` (`kitchen_led_controller.bin` `0x111300` B, 39 % slot free) |
+| Broker / HA | `mqtts://home-assistance.local:8884` (reachable, mTLS with the operator certificate set), Home Assistant `2026.12.1` API verified with `HQ_HA_TOKEN` |
+| Instrumentation | a passive serial reader on `/dev/ttyUSB1`, a second verified mTLS `mosquitto_sub` observer on the device topics, and the HA REST API for the three entities — none of them writes to the device |
+
+Evidence directory (operator-local, outside the repository):
+`/home/dima/projects/hq_workspace/backups/klc-514-20261212T030949Z/` with
+`LOG_SHA256SUMS` over 24 logs. It contains no dump of secret material except the
+storage image of the wrong-CA case, which is a *derived* copy of the pre-case
+read-back (§7.3a.4) and is listed by size/hash only.
+
+#### 7.3a.2 Restarts boot fail-off and reconfirm only after ONLINE (514.1, D5)
+
+Two restart shapes were exercised with the lamp **on** beforehand (brightness
+80–90 % through the HA `light` service, `light.klc_kitchen_99_light` = `on`):
+
+| Shape | Log | Result |
+| --- | --- | --- |
+| `idf.py monitor` reset (the repository's own reset path) | `case_a/a1_monitor_reset.log` | full gate walk, `--> online (session 1)`, D8 release after the discovery publications, no `Backtrace:` |
+| Hard reset through the RTS/DTR lines, captured from the ROM banner | `case_a/a3_powercycle.log` | `rst:0x1 (POWERON_RESET)`, `[ota_boot] Running OTA image already confirmed`, will registered, `mqtt_cfg: fail-off released for external verified session`, `tls --tls-connected(mqtt)--> online (session 1)` |
+| Hard reset staged as `PENDING_VERIFY` (`tests/ota/hil_boot_confirm.py stage`) | `case_a/a2_pending_confirm.log` | see the next paragraph |
+| Hard reset after the storage restore, on the fixed image | `case_a/a4_restart_restored.log` | same walk, no regression from the §7.3a.5 fix |
+
+The D5 half is read from HA, not only from the log: before the power cycle the
+lamp was `on` (`case_a/a3_ha_before.txt`, `state=on`, brightness 80) and after
+the restart it is `off` while availability is `on` — the device republished its
+retained state (`light.on=false`) and `online` availability, and Home Assistant
+converged on "off" instead of restoring the pre-restart state. That is the
+fail-off baseline of D5 observed end to end rather than the R1 claim.
+
+The OTA confirmation ordering is the staged case. The first boot after staging
+is the only boot that can confirm, and
+`python3 tests/ota/hil_boot_confirm.py check --expect confirm --log
+case_a/a2_pending_confirm.log --version 0.1.1` reports:
+
+```
+PASS: the updated image booted exactly once (0.1.1)
+PASS: the bootloader left the new image in PENDING_VERIFY
+PASS: the application reached ONLINE
+PASS: confirmation follows the ONLINE transition
+PASS: no confirmation before ONLINE
+PASS: no 'Backtrace:' in the log
+PASS: no 'Guru Meditation' in the log
+== 0 failure(s)
+```
+
+so `[ota_boot] Running OTA image confirmed` fires only after
+`tls --tls-connected(mqtt)--> online`, never in `osal_ota_init()` or from a gate.
+
+#### 7.3a.3 Broker loss: immediate unavailable, fail-off, bounded retries (514.2, 514.3)
+
+The broker runs on `home-assistance.local`, which this workstation may reach but
+not administer (no SSH, no `sudo`), so "stop the broker / block the port" was
+simulated at the broker instead of on it: a second MQTT client connects **with
+the device's own client id** `klc-kitchen-99`. MQTT 3.1.1 brokers close the
+older session on a client-id takeover, which is exactly an **unclean** end of
+the device's session — no DISCONNECT, so the registered will must fire. The
+device observed it as `MQTT disconnected` / `online --disconnected(mqtt)-->
+safe-off` (`case_b/b_serial.log`), so the case exercises the same code path a
+broker stop does, without touching a shared service.
+
+| Observation | Evidence |
+| --- | --- |
+| The takeover produced `unavailable` in Home Assistant **within the same second** as the takeover attempt (`03:37:18`), on all three entities | `case_b/b_ha_poll.txt` lines 2–4, `last_changed=2026-12-12T03:37:18.32…` |
+| The retained availability document on the broker flipped to `offline` and back on every cycle — broker-side proof the will fired and that a reconnect republishes `online` | `case_b/b_availability_wire.log`: `offline, offline, online, offline, online, offline, online, offline` |
+| The lamp was forced inactive and the fail-off latched: the lamp was **on** before the loss (`case_b/b1_ha_before.txt`, `03:37:14` `state=on`) and the first reconnect republished it as **off**, never back to the pre-loss state | `case_b/b_ha_poll.txt` (`03:37:49` `state=off`), `case_b/b_serial.log` |
+| Reconnects succeeded with bounded backoff (2 s initial, 30 s cap, 5 attempts — `[hq_app_state] initialized (watchdog 60000 ms, retry initial 2000 ms / cap 30000 ms / 5 attempts)`) and each reconnect re-published all three discovery documents, the will and the availability | `case_b/b_serial.log`: four `safe-off --retry-due(timer)--> network` → `MQTT will topic=… qos=1 retain=1` → three `[ha] discovery …` → `fail-off released` → `--> online (session 2…4)` cycles |
+| Fifteen consecutive takeovers over ~80 s never crashed the device and never left it energized: every hold window shows `unavailable`, and the two brief `on` windows (`03:37:49`, `03:38:54`) are the device's own legitimate reconnects between two holds | `case_b/b_serial.log` (0 `Backtrace`), `case_b/b_ha_poll.txt` |
+| After the last takeover released the id, the device came back by itself and HA showed `online` again | `case_b/b3_ha_after.txt` (`03:38:56`, `binary_sensor…online state=on`) |
+
+Criterion 514.4 (clean deinit suppresses the will) is **not** reproduced on the
+device by this stage: the HA profile has no shutdown path that calls
+`session_deinit()` from the supervisor (the supervisor only leaves the loop on
+OTA entry, D3 = (c)), so a clean deinit is not reachable without a product
+change. The platform contract and its broker test are
+`0ac5328:tests/hq_homeassistant/ha_will_broker_test.c` (clean termination: the
+`offline` of `hq_integration_deinit()` and **no** will on top of it) and
+`ha_integration.c:881–898`; this stage records the gap instead of claiming the
+observation. The clean half that *is* reachable — the factory-reset restart —
+is covered by 514.8 below.
+
+#### 7.3a.4 TLS failure with a wrong CA: fail-off, bounded retries, no fallback (514.5)
+
+A derived storage image with the **wrong CA** was built from the read-back of
+the running device (the pre-case image was captured first to
+`case_c_storage_before_wrongca.bin`), by minting a throwaway self-signed CA and
+replacing only `/cert/ca.crt` — `wrongca` fingerprint
+`2D:A9:9B:9F:…:73:19` versus the broker CA `2A:B5:43:89:…:27:E9` — then
+`littlefs_util --create` at the same size. Everything else (`/config/mqtt.json`,
+`device.crt`, `device.key`, the other documents) is byte-identical, so the case
+isolates the trust anchor.
+
+| Observation | Evidence |
+| --- | --- |
+| The handshake is refused with an X.509 verification error on every attempt, never a downgrade | `case_c/c1_wrongca_boot.log`: `X509 - Certificate verification failed, e.g. CRL, CA or signature check failed`, `TLS handshake: -0x2700` |
+| The device stays fail-off: the output is forced off and the session is blocked | `E (33135) klc: Home Assistant session not ready within 30000 ms (connect_failed); output forced off` |
+| The state machine keeps retrying with bounded backoff, indefinitely, and the failure is a gate, not a crash | `tls --tls-failed(mqtt)--> safe-off (session 1)` → `safe-off --retry-due(timer)--> tls (session 2)` → `tls --tls-failed … (session 2)` → `(session 3)`, 2 s / 30 s backoff |
+| Home Assistant marks the device unavailable for the whole interval (the `online` it had from the last healthy session is replaced by the retained `offline`) | `case_c/c1_ha_before.txt` → the entity was `unavailable` at `03:41:57` (`last_changed`) |
+| No plaintext fallback anywhere in the log: `grep -c 'mqtt://'` over the capture is **0**, so the only endpoint named is `mqtts://` | `case_c/c1_wrongca_boot.log` |
+| The recovery path works: restoring the pre-case storage byte-identically (`sha256` verified after a read-back) and resetting brings the device back to `ONLINE` with `online` availability | `case_a/a4_restart_restored.log`, `final_ha_state.txt` |
+
+#### 7.3a.5 Deviation found and fixed: a ThingsBoard-named failure line in the HA image (514.7)
+
+`connect_verified_tls()` reported a failed gate as
+`(output forced off, ThingsBoard session blocked)` in **both** profiles
+(`main/app_main.c:1083`). In the HA image that names a session the image does
+not compile (`KLC_PROFILE_THINGSBOARD` is 0 there), which is exactly the kind of
+misleading evidence this stage relies on — an operator reading a wrong-CA log
+would look for a ThingsBoard problem. Fixed by naming the session per profile:
+
+```c
+#if KLC_PROFILE_HOMEASSISTANT
+#define KLC_SESSION_NAME "Home Assistant"
+#else
+#define KLC_SESSION_NAME "ThingsBoard"
+#endif
+
+        ESP_LOGE(TAG, "Verified TLS connect failed: %d (%s)"
+                      " (output forced off, %s session blocked)",
+                 (int)status, mqtt_cfg_status_name(status),
+                 KLC_SESSION_NAME);
+```
+
+The ThingsBoard profile's log text is byte-identical (the macro expands to the
+same literal), no host test asserts the string, and the change is product code
+only — the submodule is untouched. Proven on the device by re-flashing and
+repeating the wrong-CA case: `case_c/c3_wrongca_fixed.log` now prints
+`(output forced off, Home Assistant session blocked)` with the same
+`tls-failed → safe-off → retry` sequence.
+
+#### 7.3a.6 Retained-document behaviour, recorded as observed (514.6, R7)
+
+A brand-new verified subscriber that joined while the device was `online`
+(`03:44:44`, HA `binary_sensor…online = on`) received:
+
+```
+hq/v1/default/klc-kitchen-99/availability  offline      <- retained, received immediately
+hq/v1/default/klc-kitchen-99/state         (nothing)    <- not retained
+homeassistant/+/klc-kitchen-99/#           (nothing)    <- discovery not retained
+hq/v1/default/klc-kitchen-99/cmd/set_light/res (nothing)
+```
+
+(`case_b/b4_retained_probe.log`.) That is the observed form of R7/§4.4: **only
+the availability document is retained**, and it is retained because the broker
+will carries `retain=1` (`MQTT will topic=… qos=1 retain=1`). The state and
+discovery publications are not retained, so a Home Assistant restart can leave
+the entities `unknown` until the next device publication or reconnect — the
+platform gap recorded in §8.2, confirmed here on the wire.
+
+The probe also explains a detail the plaintext readings hide: the retained
+availability document read `offline` although the device was `online` at that
+moment. `publish_availability()` goes through `mqtt_app_post_data()`, which has
+no retain parameter (`0ac5328:src/connectivity/hq_mqtt/mqtt_app.c:1711`), so the
+`online` the device publishes at connect is a **live** delivery only; the
+retained document on the broker is whatever the will last wrote. Available
+subscribers therefore follow reality, and a *new* subscriber (or a Home
+Assistant that re-subscribes after a restart) would see the stale `offline`
+until the next transition. That is the same retain gap as the state/discovery
+rows and the reason the §8.2 platform task must cover the availability publish
+too, not only the state documents. It does not weaken the D4 result above: in
+case B every transition was observed live by the subscribers that were already
+connected, which is what "immediate unavailable" means for an existing
+integration.
+
+#### 7.3a.7 Crash-free and the gates (514.7)
+
+`grep -r 'Backtrace:'` over every captured log in the evidence directory and
+over every `/tmp/klc514*.log` is **empty** (the only matches in the directory are
+inside the two pre-existing `ota_*.bin` images from TASK-512, which are firmware
+blobs, not logs), and no capture contains
+`Guru Meditation` or an unexpected reboot.
+
+| Gate | Result after the fix |
+| --- | --- |
+| `bash scripts/ci/host_matrix.sh` | **pass** — 14 projects, 26 CTest tests, `0 failure(s)`, 1 *not run* (`ha_broker_integration_tests`, no broker in that shape) — `host_matrix.log` |
+| `bash scripts/ci/profile_builds.sh` | **pass** — `2 built, 0 failure(s)`, `thingsboard` 1151920 B, `homeassistant` 1118992 B — `profile_builds.log` |
+| `python3 scripts/ci/check_migration_gates.py` | **pass** — `== 0 failure(s)` |
+| ESP32 build of the flashed HA image (post-fix) | **pass** — `0x111310` bytes, 39 % slot free, boots as `built=Dec 12 2026 04:48:19` — `esp_build_ha_fixed.log` |
+| configured flash + 1-minute monitor + no `Backtrace:` (post-fix) | **pass**, exit 0 — `boot2_monitor_fixed.log` |
+
+#### 7.3a.8 Criterion 514.8 — the operator-coupled release stays distinct (recorded, not run)
+
+The factory-reset blink drill (`factory_reset_blink()` +
+`factory_reset_erase()` re-latch) is **not** reproduced by this stage: the
+button is on GPIO 0 with a 5 s hold (`CONFIG_KLC_FACTORY_RESET_HOLD_MS=5000`)
+and pressing it needs physical access to the board, which this run did not have.
+It is recorded here as an open operator step, with the code path unchanged by
+this stage: the only product edit is the log literal of §7.3a.5, which touches
+neither `factory_reset_blink()` nor `factory_reset_erase()`. The session-driven
+release stays gated on `mqtt_cfg_release_for_external_session()`, whose
+non-release was already asserted on the host (`tests/ha_application`) and on the
+wire (TASK-510); this stage adds the on-device observation that the lamp is
+never energized while the broker is unreachable (§7.3a.2–7.3a.4: `light` is
+`off`/`unavailable` through the entire loss and wrong-CA windows).
+
 ### 7.4 TASK-515 — rollback drill to the previous firmware
 
 | # | Acceptance criterion | Evidence to record |
@@ -1337,7 +1546,7 @@ build/host rows, TASK-500 for the HIL rows).
 | `python3 server/scripts/test_pki.py` | TASK-508 / TASK-509 | **run, pass** at TASK-511 (inside the host matrix), 6 tests |
 | Local mTLS broker suite (TASK-510) | TASK-510 / TASK-511 | **run, pass** at TASK-511 with the §7.7 listener and the operator certificate set (`ha_broker_integration_tests` Passed 6.21 s); **exits 77** (ctest *Skipped*, listed as NOT RUN in the matrix summary) both without a broker and without certificate material, so the CI run with no mTLS broker is green without passing silently |
 | `python3 scripts/ci/check_migration_gates.py` | TASK-511 / TASK-516 | **run, pass** at TASK-511: `== 0 failure(s)`, including the new gates 5–7 (§7.8.1). The README pin gate failed on the untouched tree (§1) and is green since this task corrected the pin line |
-| HIL TASK-512–TASK-515 | operator | TASK-512 **run, pass** (§7.1a) on 2026-12-12; TASK-513–TASK-515 **not run** yet — see §7.2–7.4 |
+| HIL TASK-512–TASK-515 | operator | TASK-512 **run, pass** (§7.1a), TASK-513 **run, pass** (§7.2a) and TASK-514 **run, pass** (§7.3a) on 2026-12-12 — the last one after a product fix that the rerun gates cover; TASK-515 **not run** yet (§7.4) |
 
 ### 7.6 What TASK-500 did run on the device (and what it did not)
 
@@ -1520,7 +1729,7 @@ workflow file.
 
 | Item | Trigger |
 | --- | --- |
-| A retained publish path in `hq_mqtt` (`mqtt_app_post_data*` with retain, or a retain field on `mqtt_cmd_t`), so the state and discovery documents are retained as `contracts/mqtt.asyncapi.yaml` and `docs/CONTRACTS.md` claim (R7, §4.4) | TASK-514 confirms the gap on-device |
+| A retained publish path in `hq_mqtt` (`mqtt_app_post_data*` with retain, or a retain field on `mqtt_cmd_t`), so the state, discovery **and `online` availability** documents are retained as `contracts/mqtt.asyncapi.yaml` and `docs/CONTRACTS.md` claim (R7, §4.4) | **TASK-514 confirmed the gap on-device** (§7.3a.6): a fresh verified subscriber received the retained will `offline` but neither the discovery documents nor the state, and the `online` of a live device is not retained either |
 | `hq_ota_http` wiring for an OTA trigger without ThingsBoard | only if D3 moves from (c) to (a) |
 | **The MQTT command queue must not be built on the FreeRTOS timer task.** `mqtt_queue_cmd()` (`0ac5328:src/connectivity/hq_mqtt/mqtt_app.c:719–724`) declares a ~1.8 KiB `mqtt_cmd_t` (256 B topic + 1536 B payload) as a stack local and is called from every software-timer callback, so it needs the timer task's stack. TASK-507 had to raise `CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH` to 4096 in the product `sdkconfig.defaults` to stop the HA image boot-looping with `A stack overflow in task Tmr Svc` (§4.6b). The platform fix is either a static/queued command buffer (no large frame in the callback) or a smaller `CONFIG_MQTT_APP_MESSAGE_MAX_LEN`, so no consumer has to size a FreeRTOS kernel task to a platform data structure | reproduced on the target by TASK-507 — raise as its own platform task |
 

@@ -227,6 +227,16 @@
 #error "CONFIG_HQ_APP_GATE_SYNC must be disabled in the Home Assistant profile"
 #endif
 
+/* Name of the integration session a failed TLS gate left without a transport.
+ * Used only in the log message, so an operator reading the serial log of the
+ * HA profile is not told about a ThingsBoard session that is not compiled in
+ * (TASK-514). */
+#if KLC_PROFILE_HOMEASSISTANT
+#define KLC_SESSION_NAME "Home Assistant"
+#else
+#define KLC_SESSION_NAME "ThingsBoard"
+#endif
+
 static const char *TAG = "klc";
 
 static unsigned s_auth_reject_count;
@@ -1080,8 +1090,9 @@ static bool connect_verified_tls(void)
             session_deinit();
         }
         ESP_LOGE(TAG, "Verified TLS connect failed: %d (%s)"
-                      " (output forced off, ThingsBoard session blocked)",
-                 (int)status, mqtt_cfg_status_name(status));
+                      " (output forced off, %s session blocked)",
+                 (int)status, mqtt_cfg_status_name(status),
+                 KLC_SESSION_NAME);
         return false;
     }
 
